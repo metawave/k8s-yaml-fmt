@@ -31,7 +31,7 @@ But most YAML formatters either sort alphabetically (wrong!) or preserve origina
 - **SOPS-aware:** Skips SOPS-encrypted files automatically
 - **Idiomatic ordering:** `apiVersion` → `kind` → `metadata` → `spec`, and kind-specific field ordering
 - **Comment-preserving:** Keeps your YAML comments intact
-- **Multi-document:** Handles `---` separated files
+- **Multi-document:** Handles `---` separated files and keeps the leading `---` and empty documents
 - **Configurable:** Customize indent, sequence offset, and line width to match your project style
 - **CRD support:** Add custom resource kinds via config file
 

@@ -23,6 +23,7 @@ Configuration:
 
 import argparse
 import difflib
+import re
 import sys
 from dataclasses import dataclass, field
 from io import StringIO
@@ -35,6 +36,9 @@ from ruamel.yaml.error import YAMLError, YAMLStreamError
 
 # Config file name
 CONFIG_FILE_NAME = ".k8s-yaml-fmt.yaml"
+
+DOCUMENT_SEPARATOR = "---\n"
+_DOCUMENT_START_LINE = re.compile(r"---(\s|$)")
 
 
 @dataclass
@@ -706,7 +710,6 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     yaml.width = line_width
     yaml.indent(mapping=indent, sequence=sequence_indent, offset=sequence_offset)
 
-    # Parse all documents
     docs = list(yaml.load_all(content))
 
     if not docs:
@@ -720,25 +723,39 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     if not has_k8s_manifests:
         return content, False
 
-    # Format each document
-    formatted_docs = []
-    for doc in docs:
-        if doc is not None:
-            formatted_docs.append(format_document(doc, config))
-
-    if not formatted_docs:
-        return content, False
-
-    # Serialize back to string
-    output = StringIO()
-    yaml.dump_all(formatted_docs, output)
-    result = output.getvalue()
-
-    # Ensure file ends with newline
-    if result and not result.endswith("\n"):
-        result += "\n"
+    preamble, has_explicit_start = _split_leading_document_start(content)
+    segments = [_dump_document(yaml, format_document(doc, config)) for doc in docs]
+    result = preamble + (DOCUMENT_SEPARATOR if has_explicit_start else "") + DOCUMENT_SEPARATOR.join(segments)
 
     return result, True
+
+
+def _split_leading_document_start(content: str) -> tuple[str, bool]:
+    """
+    Detect a leading '---' marker.
+
+    Returns the blank and comment lines in front of the marker (the YAML parser drops them)
+    and whether the marker exists. Without a marker the preamble is empty.
+    """
+    preamble_lines = []
+    for line in content.splitlines(keepends=True):
+        if not line.strip() or line.lstrip().startswith("#"):
+            preamble_lines.append(line)
+        elif _DOCUMENT_START_LINE.match(line):
+            return "".join(preamble_lines), True
+        else:
+            break
+    return "", False
+
+
+def _dump_document(yaml: YAML, doc) -> str:
+    """Serialize a single document; an empty document (None) yields an empty string."""
+    if doc is None:
+        return ""
+    output = StringIO()
+    yaml.dump(doc, output)
+    text = output.getvalue()
+    return text if text.endswith("\n") else text + "\n"
 
 
 def format_file(
