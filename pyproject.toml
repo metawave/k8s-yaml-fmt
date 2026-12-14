@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "k8s-yaml-fmt"
 version = "0.1.0"
 description = "Kubernetes YAML formatter with idiomatic key ordering"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     {name = "metawave"}
 ]
@@ -16,12 +17,12 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Quality Assurance",
 ]
 keywords = ["kubernetes", "yaml", "formatter", "k8s", "pre-commit"]
@@ -31,8 +32,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "build>=1.0",
     "pytest>=7.0",
     "ruff>=0.1",
+    "twine>=5.0",
 ]
 
 [project.scripts]
@@ -41,6 +44,8 @@ k8s-yaml-fmt = "k8s_yaml_fmt:main"
 [project.urls]
 Homepage = "https://github.com/metawave/k8s-yaml-fmt"
 Repository = "https://github.com/metawave/k8s-yaml-fmt"
+Issues = "https://github.com/metawave/k8s-yaml-fmt/issues"
+Changelog = "https://github.com/metawave/k8s-yaml-fmt/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 py-modules = ["k8s_yaml_fmt"]
