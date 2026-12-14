@@ -37,9 +37,6 @@ from ruamel.yaml.error import YAMLError, YAMLStreamError
 # Config file name
 CONFIG_FILE_NAME = ".k8s-yaml-fmt.yaml"
 
-DOCUMENT_SEPARATOR = "---\n"
-_DOCUMENT_START_LINE = re.compile(r"---(\s|$)")
-
 
 @dataclass
 class Config:
@@ -694,6 +691,38 @@ def format_document(doc: CommentedMap, config: Optional[Config] = None) -> Comme
     return doc
 
 
+DOCUMENT_SEPARATOR = "---\n"
+_DOCUMENT_START_LINE = re.compile(r"---(\s|$)")
+
+
+def _split_leading_document_start(content: str) -> tuple[str, bool]:
+    """
+    Detect a leading '---' marker.
+
+    Returns the blank and comment lines in front of the marker (the YAML parser drops them)
+    and whether the marker exists. Without a marker the preamble is empty.
+    """
+    preamble_lines = []
+    for line in content.splitlines(keepends=True):
+        if not line.strip() or line.lstrip().startswith("#"):
+            preamble_lines.append(line)
+        elif _DOCUMENT_START_LINE.match(line):
+            return "".join(preamble_lines), True
+        else:
+            break
+    return "", False
+
+
+def _dump_document(yaml: YAML, doc) -> str:
+    """Serialize a single document; an empty document (None) yields an empty string."""
+    if doc is None:
+        return ""
+    output = StringIO()
+    yaml.dump(doc, output)
+    text = output.getvalue()
+    return text if text.endswith("\n") else text + "\n"
+
+
 def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[str, bool]:
     """
     Format YAML content and return (formatted_string, has_k8s_manifests).
@@ -728,34 +757,6 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     result = preamble + (DOCUMENT_SEPARATOR if has_explicit_start else "") + DOCUMENT_SEPARATOR.join(segments)
 
     return result, True
-
-
-def _split_leading_document_start(content: str) -> tuple[str, bool]:
-    """
-    Detect a leading '---' marker.
-
-    Returns the blank and comment lines in front of the marker (the YAML parser drops them)
-    and whether the marker exists. Without a marker the preamble is empty.
-    """
-    preamble_lines = []
-    for line in content.splitlines(keepends=True):
-        if not line.strip() or line.lstrip().startswith("#"):
-            preamble_lines.append(line)
-        elif _DOCUMENT_START_LINE.match(line):
-            return "".join(preamble_lines), True
-        else:
-            break
-    return "", False
-
-
-def _dump_document(yaml: YAML, doc) -> str:
-    """Serialize a single document; an empty document (None) yields an empty string."""
-    if doc is None:
-        return ""
-    output = StringIO()
-    yaml.dump(doc, output)
-    text = output.getvalue()
-    return text if text.endswith("\n") else text + "\n"
 
 
 def format_file(
