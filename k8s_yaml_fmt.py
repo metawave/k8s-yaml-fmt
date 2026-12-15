@@ -11,6 +11,7 @@ Usage:
     k8s_yaml_fmt.py <file.yaml> [file2.yaml ...]
     k8s_yaml_fmt.py --check <file.yaml>    # Check only, exit 1 if changes needed
     k8s_yaml_fmt.py --diff <file.yaml>     # Show diff without modifying
+    k8s_yaml_fmt.py - < in.yaml > out.yaml # Filter mode: stdin to stdout (for editors and pipelines)
 
 Configuration:
     Create .k8s-yaml-fmt.yaml in your project root:
@@ -35,6 +36,13 @@ from ruamel.yaml.error import YAMLError, YAMLStreamError
 
 # Config file name
 CONFIG_FILE_NAME = ".k8s-yaml-fmt.yaml"
+
+STDIN_MARKER = "-"
+STDIN_DISPLAY_NAME = "<stdin>"
+
+EXIT_OK = 0
+EXIT_CHANGES_NEEDED = 1
+EXIT_ERROR = 2
 
 
 @dataclass
@@ -101,10 +109,10 @@ def _validated_int(data: dict, key: str, default: int, min_val: int = 1) -> int:
     return value if isinstance(value, int) and value >= min_val else default
 
 
-def load_config(config_path: Optional[Path] = None) -> Config:
-    """Load configuration from file or return defaults."""
+def load_config(config_path: Optional[Path] = None, search_start: Optional[Path] = None) -> Config:
+    """Load configuration from file (or discover it starting at search_start) or return defaults."""
     if config_path is None:
-        config_path = find_config_file()
+        config_path = find_config_file(search_start)
 
     if config_path is None or not config_path.exists():
         return Config()
@@ -741,6 +749,39 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     return result, True
 
 
+def _format_content(original: str, source: str, config: Optional[Config]) -> Optional[tuple[str, bool]]:
+    """
+    Format YAML content read from `source`.
+
+    Returns (formatted, has_k8s_manifests), or None after reporting the error on stderr.
+    """
+    try:
+        return format_yaml_content(original, config)
+    except (YAMLError, YAMLStreamError) as e:
+        # Extract line/column info from ruamel.yaml errors
+        error_msg = str(e)
+        if hasattr(e, "problem_mark") and e.problem_mark:
+            mark = e.problem_mark
+            error_msg = f"line {mark.line + 1}, column {mark.column + 1}: {e.problem or 'syntax error'}"
+            if hasattr(e, "context") and e.context:
+                error_msg += f" ({e.context})"
+        print(f"YAML error in {source}: {error_msg}", file=sys.stderr)
+    except Exception as e:
+        # Catch-all for unexpected errors (include type for debugging)
+        print(f"Unexpected error processing {source} ({type(e).__name__}): {e}", file=sys.stderr)
+    return None
+
+
+def _print_diff(original: str, formatted: str, source: str) -> None:
+    diff = difflib.unified_diff(
+        original.splitlines(keepends=True),
+        formatted.splitlines(keepends=True),
+        fromfile=source,
+        tofile=source,
+    )
+    sys.stdout.writelines(diff)
+
+
 def format_file(
     filepath: Path,
     check_only: bool = False,
@@ -759,22 +800,10 @@ def format_file(
         print(f"Error reading {filepath}: {e}", file=sys.stderr)
         return False
 
-    try:
-        formatted, has_k8s = format_yaml_content(original, config)
-    except (YAMLError, YAMLStreamError) as e:
-        # Extract line/column info from ruamel.yaml errors
-        error_msg = str(e)
-        if hasattr(e, "problem_mark") and e.problem_mark:
-            mark = e.problem_mark
-            error_msg = f"line {mark.line + 1}, column {mark.column + 1}: {e.problem or 'syntax error'}"
-            if hasattr(e, "context") and e.context:
-                error_msg += f" ({e.context})"
-        print(f"YAML error in {filepath}: {error_msg}", file=sys.stderr)
+    result = _format_content(original, str(filepath), config)
+    if result is None:
         return False
-    except Exception as e:
-        # Catch-all for unexpected errors (include type for debugging)
-        print(f"Unexpected error processing {filepath} ({type(e).__name__}): {e}", file=sys.stderr)
-        return False
+    formatted, has_k8s = result
 
     # Skip non-K8s files entirely
     if not has_k8s:
@@ -785,13 +814,7 @@ def format_file(
     changed = original != formatted
 
     if show_diff and changed:
-        diff = difflib.unified_diff(
-            original.splitlines(keepends=True),
-            formatted.splitlines(keepends=True),
-            fromfile=str(filepath),
-            tofile=str(filepath),
-        )
-        sys.stdout.writelines(diff)
+        _print_diff(original, formatted, str(filepath))
 
     if check_only:
         if changed:
@@ -809,9 +832,60 @@ def format_file(
     return changed
 
 
-def main():
+def format_stdin(
+    check_only: bool = False,
+    show_diff: bool = False,
+    verbose: bool = False,
+    config: Optional[Config] = None,
+    source: str = STDIN_DISPLAY_NAME,
+) -> Optional[bool]:
+    """
+    Format YAML read from stdin and write the result to stdout.
+
+    Stdout carries only YAML (or the diff with show_diff); status messages go to stderr.
+    Nothing is written to stdout if the input cannot be processed.
+
+    Returns True if the input was (or would be) modified, or None if it could not be processed.
+    """
+    try:
+        original = sys.stdin.read()
+    except (UnicodeDecodeError, OSError) as e:
+        print(f"Error reading {source}: {e}", file=sys.stderr)
+        return None
+
+    result = _format_content(original, source, config)
+    if result is None:
+        return None
+    formatted, has_k8s = result
+
+    changed = original != formatted
+
+    if show_diff and changed:
+        _print_diff(original, formatted, source)
+
+    if check_only:
+        if changed:
+            print(f"Would reformat: {source}", file=sys.stderr)
+        return changed
+
+    sys.stdout.write(formatted)
+    if verbose:
+        if not has_k8s:
+            print(f"Skipped (not a K8s manifest): {source}", file=sys.stderr)
+        elif changed:
+            print(f"Reformatted: {source}", file=sys.stderr)
+
+    return changed
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Format Kubernetes YAML files with idiomatic key ordering.")
-    parser.add_argument("files", nargs="*", type=Path, help="YAML files to format")
+    parser.add_argument(
+        "files",
+        nargs="*",
+        type=Path,
+        help=f"YAML files to format; '{STDIN_MARKER}' reads from stdin and writes the result to stdout",
+    )
     parser.add_argument(
         "--check",
         action="store_true",
@@ -833,18 +907,30 @@ def main():
         type=Path,
         help="Path to config file (default: auto-discover .k8s-yaml-fmt.yaml)",
     )
+    parser.add_argument(
+        "--stdin-filename",
+        type=Path,
+        help="Name of the file read from stdin; the config file is discovered relative to it",
+    )
+    return parser
 
-    args = parser.parse_args()
 
-    if not args.files:
-        parser.print_help()
-        sys.exit(0)
+def _run_stdin(args: argparse.Namespace, config: Config) -> int:
+    source = str(args.stdin_filename) if args.stdin_filename else STDIN_DISPLAY_NAME
+    check_only = args.check or args.diff
+    changed = format_stdin(
+        check_only=check_only,
+        show_diff=args.diff,
+        verbose=args.verbose,
+        config=config,
+        source=source,
+    )
+    if changed is None:
+        return EXIT_ERROR
+    return EXIT_CHANGES_NEEDED if check_only and changed else EXIT_OK
 
-    # Load configuration
-    config = load_config(args.config)
-    if args.verbose and config.additional_kinds:
-        print(f"Loaded {len(config.additional_kinds)} additional kind(s) from config")
 
+def _run_files(args: argparse.Namespace, config: Config) -> int:
     any_changed = False
     any_error = False
 
@@ -871,12 +957,38 @@ def main():
             any_error = True
 
     if any_error:
-        sys.exit(2)
+        return EXIT_ERROR
 
     if (args.check or args.diff) and any_changed:
-        sys.exit(1)
+        return EXIT_CHANGES_NEEDED
 
-    sys.exit(0)
+    return EXIT_OK
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if not args.files:
+        parser.print_help()
+        sys.exit(EXIT_OK)
+
+    reads_stdin = Path(STDIN_MARKER) in args.files
+    if reads_stdin and len(args.files) > 1:
+        parser.error(f"'{STDIN_MARKER}' (stdin) cannot be combined with other files")
+    if args.stdin_filename and not reads_stdin:
+        parser.error(f"--stdin-filename requires '{STDIN_MARKER}' as file")
+
+    config_search_start = args.stdin_filename.parent if args.stdin_filename else None
+    config = load_config(args.config, search_start=config_search_start)
+    if args.verbose and config.additional_kinds:
+        print(
+            f"Loaded {len(config.additional_kinds)} additional kind(s) from config",
+            file=sys.stderr if reads_stdin else sys.stdout,
+        )
+
+    exit_code = _run_stdin(args, config) if reads_stdin else _run_files(args, config)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

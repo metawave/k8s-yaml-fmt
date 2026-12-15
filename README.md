@@ -84,6 +84,43 @@ k8s-yaml-fmt --diff deployment.yaml
 
 # Verbose output (show skipped files)
 k8s-yaml-fmt -v *.yaml
+
+# Read from stdin, write to stdout (see Editor integration)
+k8s-yaml-fmt - < deployment.yaml
+```
+
+### Editor integration and pipelines
+
+Use `-` as the file name to read from stdin and write the formatted YAML to stdout. Status messages (`--check`, `--verbose`) go to stderr, so stdout contains only YAML. Input that is not a supported Kubernetes manifest is passed through unchanged. If the input cannot be parsed, nothing is written to stdout and the exit code is 2.
+
+```bash
+# Format a pipeline
+kubectl get deploy my-app -o yaml | k8s-yaml-fmt -
+
+# Check / diff stdin (exit 1 if changes are needed)
+k8s-yaml-fmt --check - < deployment.yaml
+k8s-yaml-fmt --diff - < deployment.yaml
+```
+
+Editors usually pipe the buffer without a working directory next to the file. Pass `--stdin-filename` so that `.k8s-yaml-fmt.yaml` is discovered relative to the edited file instead of the current directory:
+
+```bash
+k8s-yaml-fmt --stdin-filename path/to/deployment.yaml -
+```
+
+Example for Neovim with [conform.nvim](https://github.com/stevearc/conform.nvim):
+
+```lua
+require("conform").setup({
+  formatters = {
+    ["k8s-yaml-fmt"] = {
+      command = "k8s-yaml-fmt",
+      args = { "--stdin-filename", "$FILENAME", "-" },
+      stdin = true,
+    },
+  },
+  formatters_by_ft = { yaml = { "k8s-yaml-fmt" } },
+})
 ```
 
 ### Pre-commit hooks

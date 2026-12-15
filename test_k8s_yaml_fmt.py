@@ -1,5 +1,7 @@
 """Tests for k8s-yaml-fmt."""
 
+import io
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,10 +14,12 @@ from k8s_yaml_fmt import (
     Config,
     find_config_file,
     format_file,
+    format_stdin,
     format_yaml_content,
     is_k8s_manifest,
     is_sops_encrypted,
     load_config,
+    main,
 )
 
 # =============================================================================
@@ -1589,3 +1593,144 @@ class TestFixtureBasedValidation:
         assert "kind: Deployment" in formatted
         assert "kind: Service" in formatted
         assert "kind: Pod" in formatted
+
+
+class TestStdinMode:
+    """Tests for filter mode ('-' reads stdin and writes stdout)."""
+
+    UNFORMATTED = "kind: Service\napiVersion: v1\nmetadata:\n  name: test\n"
+    FORMATTED = "apiVersion: v1\nkind: Service\nmetadata:\n  name: test\n"
+
+    @pytest.fixture
+    def run_cli(self, monkeypatch, capsys):
+        def run(*args: str, stdin: str = ""):
+            monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", *args])
+            monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+            captured = capsys.readouterr()
+            return exit_info.value.code, captured.out, captured.err
+
+        return run
+
+    def test_formats_stdin_to_stdout(self, run_cli):
+        exit_code, out, err = run_cli("-", stdin=self.UNFORMATTED)
+        assert exit_code == 0
+        assert out == self.FORMATTED
+        assert err == ""
+
+    def test_already_formatted_input_is_echoed(self, run_cli):
+        exit_code, out, _ = run_cli("-", stdin=self.FORMATTED)
+        assert exit_code == 0
+        assert out == self.FORMATTED
+
+    def test_non_k8s_input_is_passed_through_unchanged(self, run_cli):
+        content = "version: '3'\nservices:\n  web:\n    image: nginx\n"
+        exit_code, out, _ = run_cli("-", stdin=content)
+        assert exit_code == 0
+        assert out == content
+
+    def test_empty_input_yields_empty_output(self, run_cli):
+        exit_code, out, _ = run_cli("-", stdin="")
+        assert exit_code == 0
+        assert out == ""
+
+    def test_check_reports_needed_changes_on_stderr_without_stdout(self, run_cli):
+        exit_code, out, err = run_cli("--check", "-", stdin=self.UNFORMATTED)
+        assert exit_code == 1
+        assert out == ""
+        assert "Would reformat: <stdin>" in err
+
+    def test_check_passes_for_formatted_input(self, run_cli):
+        exit_code, out, err = run_cli("--check", "-", stdin=self.FORMATTED)
+        assert exit_code == 0
+        assert out == ""
+        assert err == ""
+
+    def test_diff_shows_changes_on_stdout(self, run_cli):
+        exit_code, out, _ = run_cli("--diff", "-", stdin=self.UNFORMATTED)
+        assert exit_code == 1
+        assert "--- <stdin>" in out
+        assert "+++ <stdin>" in out
+        assert "+apiVersion: v1" in out
+
+    def test_diff_is_empty_for_formatted_input(self, run_cli):
+        exit_code, out, _ = run_cli("--diff", "-", stdin=self.FORMATTED)
+        assert exit_code == 0
+        assert out == ""
+
+    def test_invalid_yaml_exits_with_error_and_writes_no_stdout(self, run_cli):
+        exit_code, out, err = run_cli("-", stdin="apiVersion: v1\nkind: [unclosed\n")
+        assert exit_code == 2
+        assert out == ""
+        assert "YAML error in <stdin>" in err
+
+    def test_verbose_status_goes_to_stderr(self, run_cli):
+        _, out, err = run_cli("-v", "-", stdin=self.UNFORMATTED)
+        assert out == self.FORMATTED
+        assert "Reformatted: <stdin>" in err
+
+    def test_verbose_reports_skipped_non_k8s_input_on_stderr(self, run_cli):
+        content = "key: value\n"
+        _, out, err = run_cli("-v", "-", stdin=content)
+        assert out == content
+        assert "Skipped (not a K8s manifest): <stdin>" in err
+
+    def test_stdin_cannot_be_combined_with_files(self, run_cli):
+        exit_code, out, err = run_cli("-", "deployment.yaml", stdin=self.UNFORMATTED)
+        assert exit_code == 2
+        assert out == ""
+        assert "cannot be combined" in err
+
+    def test_stdin_filename_requires_stdin_marker(self, run_cli):
+        exit_code, _, err = run_cli("--stdin-filename", "a.yaml", "deployment.yaml")
+        assert exit_code == 2
+        assert "--stdin-filename requires '-'" in err
+
+    def test_stdin_filename_is_used_in_messages(self, run_cli):
+        _, _, err = run_cli("--check", "--stdin-filename", "k8s/service.yaml", "-", stdin=self.UNFORMATTED)
+        assert "Would reformat: k8s/service.yaml" in err
+
+    def test_stdin_filename_selects_config_relative_to_that_file(self, run_cli, tmp_path, monkeypatch):
+        project = tmp_path / "project"
+        (project / "manifests").mkdir(parents=True)
+        (project / ".git").mkdir()
+        (project / CONFIG_FILE_NAME).write_text("additional_kinds:\n  Widget:\n    - size\n    - color\n")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        widget = "apiVersion: example.com/v1\nkind: Widget\nspec:\n  color: red\n  size: 3\n"
+
+        _, without_filename, _ = run_cli("-", stdin=widget)
+        _, with_filename, _ = run_cli(
+            "--stdin-filename", str(project / "manifests" / "widget.yaml"), "-", stdin=widget
+        )
+
+        assert without_filename == widget
+        assert with_filename == "apiVersion: example.com/v1\nkind: Widget\nspec:\n  size: 3\n  color: red\n"
+
+    def test_explicit_config_is_honored_in_stdin_mode(self, run_cli, tmp_path):
+        config_file = tmp_path / "custom.yaml"
+        config_file.write_text("indent: 4\n")
+        content = "apiVersion: v1\nkind: Service\nmetadata:\n  name: test\n  labels:\n    app: x\n"
+        _, out, _ = run_cli("--config", str(config_file), "-", stdin=content)
+        assert "    name: test" in out
+
+    def test_undecodable_stdin_is_reported_as_error(self, monkeypatch, capsys):
+        class UndecodableStdin:
+            def read(self):
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+        monkeypatch.setattr(sys, "stdin", UndecodableStdin())
+        assert format_stdin() is None
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Error reading <stdin>" in captured.err
+
+    def test_files_are_still_formatted_in_place(self, run_cli, tmp_path):
+        target = tmp_path / "service.yaml"
+        target.write_text(self.UNFORMATTED)
+        exit_code, _, _ = run_cli(str(target))
+        assert exit_code == 0
+        assert target.read_text() == self.FORMATTED
