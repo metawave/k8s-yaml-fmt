@@ -1,7 +1,7 @@
 # k8s-yaml-fmt
 
 [![CI](https://github.com/metawave/k8s-yaml-fmt/actions/workflows/ci.yaml/badge.svg)](https://github.com/metawave/k8s-yaml-fmt/actions/workflows/ci.yaml)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 A Kubernetes YAML formatter that enforces idiomatic key ordering.
@@ -355,6 +355,15 @@ pytest -v
 # Run linter
 ruff check k8s_yaml_fmt.py
 ```
+
+### Release
+
+Releases are published to PyPI via [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) by the `Release` workflow. To release a new version:
+
+1. Raise `version` in `pyproject.toml` and add the entry to `CHANGELOG.md`.
+2. Merge to `main`, then push a tag matching the version: `git tag v<version> && git push origin v<version>`.
+
+The workflow checks that the tag matches the version, builds and checks the package, creates the GitHub release and publishes to PyPI.
 
 ## License
 
