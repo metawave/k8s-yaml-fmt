@@ -12,6 +12,7 @@ from k8s_yaml_fmt import (
     CONFIG_FILE_NAME,
     SPEC_ORDERS,
     Config,
+    FileResult,
     find_config_file,
     format_file,
     format_stdin,
@@ -820,7 +821,7 @@ metadata:
 
     def test_file_not_found(self, capsys):
         result = format_file(Path("/nonexistent/file.yaml"))
-        assert result is False
+        assert result is FileResult.ERROR
         captured = capsys.readouterr()
         assert "not found" in captured.err.lower() or "error" in captured.err.lower()
 
@@ -836,7 +837,7 @@ metadata:
         # format_file should still work on it
         result = format_file(test_file)
         # It will process it since it's valid K8s YAML
-        assert result is False  # No changes needed if already ordered
+        assert result is FileResult.UNCHANGED  # No changes needed if already ordered
 
     def test_permission_error(self, tmp_path, capsys):
         import os
@@ -854,7 +855,7 @@ spec:
         os.chmod(test_file, stat.S_IRUSR)
         try:
             result = format_file(test_file)
-            assert result is False
+            assert result is FileResult.ERROR
             captured = capsys.readouterr()
             assert "permission" in captured.err.lower()
         finally:
@@ -1787,3 +1788,90 @@ class TestStdinMode:
         exit_code, _, _ = run_cli(str(target))
         assert exit_code == 0
         assert target.read_text() == self.FORMATTED
+
+
+class TestFileModeErrors:
+    """Parse and read errors in file mode must end with exit code 2."""
+
+    UNFORMATTED = "kind: Service\napiVersion: v1\nmetadata:\n  name: test\n"
+    FORMATTED = "apiVersion: v1\nkind: Service\nmetadata:\n  name: test\n"
+    INVALID = "apiVersion: v1\nkind: [unclosed\n"
+
+    @pytest.fixture
+    def run_cli(self, monkeypatch, capsys):
+        def run(*args: str):
+            monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", *args])
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+            captured = capsys.readouterr()
+            return exit_info.value.code, captured.out, captured.err
+
+        return run
+
+    @pytest.mark.parametrize("mode", [[], ["--check"], ["--diff"]])
+    def test_invalid_yaml_exits_with_error_and_leaves_file_untouched(self, run_cli, tmp_path, mode):
+        target = tmp_path / "broken.yaml"
+        target.write_text(self.INVALID)
+
+        exit_code, _, err = run_cli(*mode, str(target))
+
+        assert exit_code == 2
+        assert "YAML error in" in err
+        assert target.read_text() == self.INVALID
+
+    def test_valid_file_is_formatted_despite_invalid_sibling(self, run_cli, tmp_path):
+        valid = tmp_path / "service.yaml"
+        valid.write_text(self.UNFORMATTED)
+        broken = tmp_path / "broken.yaml"
+        broken.write_text(self.INVALID)
+
+        exit_code, _, _ = run_cli(str(broken), str(valid))
+
+        assert exit_code == 2
+        assert valid.read_text() == self.FORMATTED
+        assert broken.read_text() == self.INVALID
+
+    def test_error_takes_precedence_over_pending_changes_in_check_mode(self, run_cli, tmp_path):
+        valid = tmp_path / "service.yaml"
+        valid.write_text(self.UNFORMATTED)
+        broken = tmp_path / "broken.yaml"
+        broken.write_text(self.INVALID)
+
+        exit_code, _, _ = run_cli("--check", str(valid), str(broken))
+
+        assert exit_code == 2
+        assert valid.read_text() == self.UNFORMATTED
+
+    def test_undecodable_file_exits_with_error(self, run_cli, tmp_path):
+        target = tmp_path / "latin1.yaml"
+        target.write_bytes(b"apiVersion: v1\nkind: Service\nmetadata:\n  name: \xff\n")
+
+        exit_code, _, err = run_cli("--check", str(target))
+
+        assert exit_code == 2
+        assert "Error reading" in err
+
+    def test_unreadable_file_exits_with_error(self, run_cli, tmp_path):
+        import os
+        import stat
+
+        target = tmp_path / "unreadable.yaml"
+        target.write_text(self.FORMATTED)
+        os.chmod(target, 0)
+        try:
+            if os.access(target, os.R_OK):
+                pytest.skip("file permissions are not enforced for this user")
+            exit_code, _, err = run_cli(str(target))
+        finally:
+            os.chmod(target, stat.S_IRUSR | stat.S_IWUSR)
+
+        assert exit_code == 2
+        assert "Error reading" in err
+
+    def test_formatted_file_still_exits_successfully(self, run_cli, tmp_path):
+        target = tmp_path / "service.yaml"
+        target.write_text(self.FORMATTED)
+
+        exit_code, _, _ = run_cli("--check", str(target))
+
+        assert exit_code == 0
