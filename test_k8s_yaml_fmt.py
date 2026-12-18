@@ -1789,6 +1789,124 @@ class TestStdinMode:
         assert target.read_text() == self.FORMATTED
 
 
+class TestStatefulSetVolumeClaimTemplates:
+    """Tests for formatting embedded PVCs in StatefulSet.spec.volumeClaimTemplates."""
+
+    UNFORMATTED = """apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  serviceName: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+      - name: db
+        image: postgres
+  volumeClaimTemplates:
+  - spec:
+      resources:
+        limits:
+          storage: 20Gi
+        requests:
+          storage: 10Gi
+      selector:
+        matchExpressions:
+        - key: tier
+          operator: In
+          values: [fast]
+        matchLabels:
+          disk: ssd
+      storageClassName: fast
+      accessModes: [ReadWriteOnce]
+    metadata:
+      labels:
+        app: db
+      name: data
+"""
+
+    FORMATTED = """apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  serviceName: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+      - name: db
+        image: postgres
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      labels:
+        app: db
+    spec:
+      accessModes: [ReadWriteOnce]
+      selector:
+        matchLabels:
+          disk: ssd
+        matchExpressions:
+        - key: tier
+          operator: In
+          values: [fast]
+      resources:
+        requests:
+          storage: 10Gi
+        limits:
+          storage: 20Gi
+      storageClassName: fast
+"""
+
+    def test_volume_claim_templates_are_formatted_like_pvcs(self):
+        formatted, has_k8s = format_yaml_content(self.UNFORMATTED)
+        assert has_k8s is True
+        assert formatted == self.FORMATTED
+
+    def test_comment_inside_volume_claim_template_is_preserved(self):
+        content = self.UNFORMATTED.replace(
+            "      storageClassName: fast\n",
+            "      storageClassName: fast  # keep fast storage\n",
+        ).replace("  - spec:\n", "  # data volume\n  - spec:\n")
+        formatted, _ = format_yaml_content(content)
+        assert "storageClassName: fast  # keep fast storage" in formatted
+        assert "  # data volume\n  - metadata:" in formatted
+        assert formatted.replace("  # data volume\n", "").replace("  # keep fast storage", "") == self.FORMATTED
+
+    def test_formatted_volume_claim_templates_stay_unchanged(self):
+        formatted, _ = format_yaml_content(self.FORMATTED)
+        assert formatted == self.FORMATTED
+
+    def test_standalone_pvc_resources_are_ordered(self):
+        content = """apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  resources:
+    limits:
+      storage: 20Gi
+    requests:
+      storage: 10Gi
+  accessModes: [ReadWriteOnce]
+"""
+        formatted, _ = format_yaml_content(content)
+        assert formatted.index("accessModes:") < formatted.index("resources:")
+        assert formatted.index("requests:") < formatted.index("limits:")
+
+
 class TestStandardResourcesAndSopsProtection:
     """Tests for newly added standard K8s kinds and strict SOPS preservation."""
 
