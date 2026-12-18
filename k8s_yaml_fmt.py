@@ -160,13 +160,46 @@ TOP_LEVEL_ORDER = [
     "metadata",
     "spec",
     "data",
+    "binaryData",
     "stringData",
     "type",
     "immutable",
+    # ServiceAccount
+    "automountServiceAccountToken",
+    "imagePullSecrets",
+    "secrets",
+    # RBAC
+    "aggregationRule",
     "rules",
     "subjects",
     "roleRef",
+    # Webhooks
     "webhooks",
+    # StorageClass / VolumeAttributesClass
+    "provisioner",
+    "driverName",
+    "parameters",
+    "reclaimPolicy",
+    "allowVolumeExpansion",
+    "volumeBindingMode",
+    "mountOptions",
+    "allowedTopologies",
+    # PriorityClass
+    "value",
+    "globalDefault",
+    "preemptionPolicy",
+    "description",
+    # RuntimeClass
+    "handler",
+    "overhead",
+    "scheduling",
+    # EndpointSlice / Endpoints
+    "addressType",
+    "endpoints",
+    "ports",
+    "subsets",
+    # PodTemplate
+    "template",
     "status",
 ]
 
@@ -336,6 +369,172 @@ SPEC_ORDERS = {
     "ClusterRole": [],
     "RoleBinding": [],
     "ClusterRoleBinding": [],
+    # Core & config resources
+    "ConfigMap": [],
+    "Secret": [],
+    "Namespace": [
+        "finalizers",
+    ],
+    "LimitRange": [
+        "limits",
+    ],
+    "ResourceQuota": [
+        "hard",
+        "scopes",
+        "scopeSelector",
+    ],
+    "ReplicationController": [
+        "replicas",
+        "selector",
+        "minReadySeconds",
+        "template",
+    ],
+    "PodTemplate": [],
+    # Networking & discovery
+    "IngressClass": [
+        "controller",
+        "parameters",
+    ],
+    "Endpoints": [],
+    "EndpointSlice": [],
+    "IPAddress": [
+        "parentRef",
+    ],
+    "ServiceCIDR": [
+        "cidrs",
+    ],
+    # Storage
+    "StorageClass": [],
+    "VolumeAttributesClass": [],
+    "CSIDriver": [
+        "attachRequired",
+        "podInfoOnMount",
+        "volumeLifecycleModes",
+        "storageCapacity",
+        "fsGroupPolicy",
+        "tokenRequests",
+        "requiresRepublish",
+        "seLinuxMount",
+        "serviceAccountTokenInSecrets",
+        "nodeAllocatableUpdatePeriodSeconds",
+        "preventPodSchedulingIfMissing",
+    ],
+    "CSINode": [
+        "drivers",
+        "driverRegistrations",
+    ],
+    "VolumeAttachment": [
+        "attacher",
+        "source",
+        "nodeName",
+    ],
+    # Scheduling, node & coordination
+    "PriorityClass": [],
+    "RuntimeClass": [],
+    "Lease": [
+        "holderIdentity",
+        "leaseDurationSeconds",
+        "acquireTime",
+        "renewTime",
+        "leaseTransitions",
+        "strategy",
+        "preferredHolder",
+    ],
+    # API extensions, admission & certificates
+    "CustomResourceDefinition": [
+        "group",
+        "names",
+        "scope",
+        "versions",
+        "conversion",
+        "preserveUnknownFields",
+    ],
+    "APIService": [
+        "service",
+        "group",
+        "version",
+        "groupPriorityMinimum",
+        "versionPriority",
+        "insecureSkipTLSVerify",
+        "caBundle",
+    ],
+    "MutatingWebhookConfiguration": [],
+    "ValidatingWebhookConfiguration": [],
+    "ValidatingAdmissionPolicy": [
+        "paramKind",
+        "matchConstraints",
+        "matchConditions",
+        "variables",
+        "validations",
+        "auditAnnotations",
+        "failurePolicy",
+    ],
+    "ValidatingAdmissionPolicyBinding": [
+        "policyName",
+        "paramRef",
+        "matchResources",
+        "validationActions",
+    ],
+    "MutatingAdmissionPolicy": [
+        "paramKind",
+        "matchConstraints",
+        "matchConditions",
+        "variables",
+        "mutations",
+        "reinvocationPolicy",
+        "failurePolicy",
+    ],
+    "MutatingAdmissionPolicyBinding": [
+        "policyName",
+        "paramRef",
+        "matchResources",
+    ],
+    "CertificateSigningRequest": [
+        "signerName",
+        "request",
+        "usages",
+        "expirationSeconds",
+        "username",
+        "uid",
+        "groups",
+        "extra",
+    ],
+    "ClusterTrustBundle": [
+        "signerName",
+        "trustBundle",
+    ],
+    # Flow control, DRA & storage migration
+    "FlowSchema": [
+        "priorityLevelConfiguration",
+        "matchingPrecedence",
+        "distinguisherMethod",
+        "rules",
+    ],
+    "PriorityLevelConfiguration": [
+        "type",
+        "limited",
+        "exempt",
+    ],
+    "DeviceClass": [
+        "selectors",
+        "config",
+        "extendedResourceName",
+        "extendedResourceRequest",
+    ],
+    "DeviceTaintRule": [
+        "deviceSelector",
+        "taint",
+    ],
+    "ResourceClaim": [
+        "devices",
+    ],
+    "ResourceClaimTemplate": [
+        "metadata",
+        "spec",
+    ],
+    "StorageVersionMigration": [
+        "resource",
+    ],
 }
 
 CONTAINER_ORDER = [
@@ -640,13 +839,9 @@ def format_spec(spec: CommentedMap, kind: str, config: Optional[Config] = None) 
     return spec
 
 
-def is_sops_encrypted(doc: CommentedMap) -> bool:
-    """Check if document is SOPS-encrypted (has 'sops' metadata block)."""
-    return (
-        isinstance(doc, CommentedMap)
-        and "sops" in doc
-        and isinstance(doc.get("sops"), CommentedMap)
-    )
+def is_sops_encrypted(doc: object) -> bool:
+    """Check if document is SOPS-encrypted (has a mapping 'sops' metadata block)."""
+    return isinstance(doc, dict) and isinstance(doc.get("sops"), dict)
 
 
 def is_k8s_manifest(doc: CommentedMap, config: Optional[Config] = None) -> bool:
@@ -766,10 +961,11 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     if not docs:
         return content, False
 
-    # Check if any document is a K8s manifest
-    has_k8s_manifests = any(
-        is_k8s_manifest(doc, config) and not is_sops_encrypted(doc) for doc in docs if doc is not None
-    )
+    # Skip the entire file if any document is SOPS-encrypted so re-serialization never breaks SOPS MACs
+    if any(is_sops_encrypted(doc) for doc in docs if doc is not None):
+        return content, False
+
+    has_k8s_manifests = any(is_k8s_manifest(doc, config) for doc in docs if doc is not None)
 
     if not has_k8s_manifests:
         return content, False

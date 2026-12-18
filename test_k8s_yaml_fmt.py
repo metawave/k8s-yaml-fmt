@@ -1905,3 +1905,144 @@ spec:
         formatted, _ = format_yaml_content(content)
         assert formatted.index("accessModes:") < formatted.index("resources:")
         assert formatted.index("requests:") < formatted.index("limits:")
+
+
+class TestStandardResourcesAndSopsProtection:
+    """Tests for newly added standard K8s kinds and strict SOPS preservation."""
+
+    def test_standard_kinds_supported(self):
+        expected = [
+            "ConfigMap",
+            "Secret",
+            "Namespace",
+            "StorageClass",
+            "IngressClass",
+            "LimitRange",
+            "ResourceQuota",
+            "PriorityClass",
+            "RuntimeClass",
+            "Endpoints",
+            "EndpointSlice",
+            "Lease",
+            "CustomResourceDefinition",
+            "APIService",
+            "MutatingWebhookConfiguration",
+            "ValidatingWebhookConfiguration",
+            "ValidatingAdmissionPolicy",
+            "ValidatingAdmissionPolicyBinding",
+            "CSIDriver",
+            "VolumeAttachment",
+            "CertificateSigningRequest",
+            "FlowSchema",
+            "PriorityLevelConfiguration",
+        ]
+        for kind in expected:
+            assert kind in SPEC_ORDERS, f"{kind} should be supported"
+
+    def test_unformatted_normal_secret_is_formatted(self):
+        content = """type: Opaque
+data:
+  password: cGFzc3dvcmQ=
+metadata:
+  labels:
+    app: web
+  name: my-secret
+kind: Secret
+apiVersion: v1
+"""
+        formatted, has_k8s = format_yaml_content(content)
+        assert has_k8s is True
+        lines = formatted.strip().splitlines()
+        assert lines[0] == "apiVersion: v1"
+        assert lines[1] == "kind: Secret"
+        assert formatted.find("metadata:") < formatted.find("data:") < formatted.find("type:")
+        assert formatted.find("name: my-secret") < formatted.find("labels:")
+
+    def test_unformatted_configmap_and_storageclass_are_formatted(self):
+        cm = """data:
+  key: value
+kind: ConfigMap
+metadata:
+  name: app-config
+apiVersion: v1
+"""
+        formatted_cm, has_k8s_cm = format_yaml_content(cm)
+        assert has_k8s_cm is True
+        assert formatted_cm.startswith("apiVersion: v1\nkind: ConfigMap\nmetadata:\n")
+
+        sc = """reclaimPolicy: Retain
+provisioner: kubernetes.io/aws-ebs
+kind: StorageClass
+metadata:
+  name: fast
+apiVersion: storage.k8s.io/v1
+"""
+        formatted_sc, has_k8s_sc = format_yaml_content(sc)
+        assert has_k8s_sc is True
+        assert formatted_sc.find("apiVersion:") < formatted_sc.find("kind:") < formatted_sc.find("metadata:")
+        assert formatted_sc.find("provisioner:") < formatted_sc.find("reclaimPolicy:")
+
+    def test_sops_encrypted_secret_with_out_of_order_keys_is_byte_for_byte_unchanged(self):
+        content = """data:
+    password: ENC[AES256_GCM,data:abc123==,iv:xyz,tag:def]
+kind: Secret
+apiVersion: v1
+metadata:
+    name: my-secret
+type: Opaque
+sops:
+    age:
+        - recipient: age1abc123
+          enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            ...
+            -----END AGE ENCRYPTED FILE-----
+    mac: ENC[AES256_GCM,data:mac123,iv:maciv,tag:mactag]
+    version: 3.8.1
+"""
+        formatted, has_k8s = format_yaml_content(content)
+        assert has_k8s is False
+        assert formatted == content
+
+    def test_sops_fixture_file_remains_byte_for_byte_unchanged(self, tmp_path):
+        fixture_path = Path(__file__).parent / "test" / "secret.sops.yaml"
+        original = fixture_path.read_text(encoding="utf-8")
+
+        formatted, has_k8s = format_yaml_content(original)
+        assert has_k8s is False
+        assert formatted == original
+
+        copied = tmp_path / "secret.sops.yaml"
+        copied.write_text(original, encoding="utf-8")
+        changed = format_file(copied)
+        assert changed is False
+        assert copied.read_text(encoding="utf-8") == original
+
+    def test_multidoc_with_normal_manifest_and_sops_secret_preserves_sops_byte_for_byte(self):
+        normal_cm = """data:
+  key: value
+kind: ConfigMap
+metadata:
+  name: my-config
+apiVersion: v1
+"""
+        sops_secret = """data:
+    password: ENC[AES256_GCM,data:abc123==,iv:xyz,tag:def]
+kind: Secret
+apiVersion: v1
+metadata:
+    name: my-secret
+sops:
+    mac: ENC[AES256_GCM,data:mac123,iv:maciv,tag:mactag]
+    version: 3.8.1
+"""
+        content = multi_doc(normal_cm, sops_secret)
+        formatted, has_k8s = format_yaml_content(content)
+        assert has_k8s is False
+        assert formatted == content
+
+    def test_is_sops_encrypted_handles_plain_dict_and_non_mapping_sops(self):
+        assert is_sops_encrypted({"kind": "Secret", "sops": {"mac": "ENC[...]"}}) is True
+        assert is_sops_encrypted({"kind": "Secret", "sops": None}) is False
+        assert is_sops_encrypted({"kind": "Secret", "sops": "not-a-dict"}) is False
+        assert is_sops_encrypted("not-a-dict") is False
