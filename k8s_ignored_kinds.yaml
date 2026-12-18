@@ -1,0 +1,34 @@
+# Non-declarative, runtime, review, discovery, and list Kubernetes kinds
+# excluded from the automated supported-kinds check (scripts/check_k8s_kinds.py).
+
+ignore_suffixes:
+  - List
+
+ignored_kinds:
+  # API discovery, meta, and status objects
+  APIGroup: API discovery response object
+  APIVersions: API discovery response object
+  DeleteOptions: API request options object
+  Status: API error/status response object
+  WatchEvent: API watch stream wrapper
+
+  # Runtime, cluster-managed, and subresource objects
+  Binding: Scheduler pod-to-node binding action
+  ComponentStatus: Deprecated control-plane health status object
+  ControllerRevision: Controller-managed internal revision snapshot
+  CSIStorageCapacity: CSI driver-published runtime storage capacity
+  Event: Ephemeral cluster event
+  Eviction: Pod eviction subresource request
+  Node: Cluster node managed by kubelet or cloud-controller-manager
+  PodCertificateRequest: Kubelet-managed pod certificate request
+  ResourceSlice: Driver/node-published runtime DRA resource inventory
+  Scale: Autoscaling subresource object
+
+  # Authentication and authorization review and request objects
+  LocalSubjectAccessReview: Authorization review request/response
+  SelfSubjectAccessReview: Authorization review request/response
+  SelfSubjectReview: Authentication review request/response
+  SelfSubjectRulesReview: Authorization rules review request/response
+  SubjectAccessReview: Authorization review request/response
+  TokenRequest: Token issuance subresource request
+  TokenReview: Authentication token review request/response

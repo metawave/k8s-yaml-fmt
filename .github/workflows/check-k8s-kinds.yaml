@@ -1,0 +1,78 @@
+name: Check Kubernetes Resources
+
+on:
+  schedule:
+    # Run on the 1st of every month at 08:00 UTC
+    - cron: "0 8 1 * *"
+  workflow_dispatch:
+    inputs:
+      k8s_tag:
+        description: "Optional Kubernetes release tag (e.g. v1.38.0). Defaults to latest stable."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-k8s-kinds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install -e .
+
+      - name: Check Kubernetes OpenAPI kinds
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          K8S_TAG: ${{ inputs.k8s_tag }}
+        run: |
+          args=(--format markdown --output report.md)
+          if [ -n "$K8S_TAG" ]; then
+            args+=(--tag "$K8S_TAG")
+          fi
+
+          set +e
+          python scripts/check_k8s_kinds.py "${args[@]}"
+          status=$?
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            echo "has_findings=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" -eq 1 ]; then
+            echo "has_findings=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
+
+      - name: Create or update summary issue
+        if: steps.check.outputs.has_findings == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing_issue=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --search '"<!-- k8s-kinds-check -->" in:body' \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$existing_issue" ]; then
+            gh issue edit "$existing_issue" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body-file report.md
+            echo "Updated existing summary issue #$existing_issue"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Neue Kubernetes-Ressourcen erkannt" \
+              --body-file report.md
+          fi

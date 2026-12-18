@@ -33,7 +33,14 @@ jobs:
       - name: Test CLI
         run: |
           k8s-yaml-fmt --help
-          k8s-yaml-fmt --check test/unformatted.yaml && exit 1 || echo "Check correctly detected unformatted file"
+
+          set +e
+          k8s-yaml-fmt --check test/unformatted.yaml
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then echo "Expected exit code 1 for unformatted file, got $rc"; exit 1; fi
+
+          k8s-yaml-fmt --check test/formatted.yaml
 
   pre-commit-hook:
     runs-on: ubuntu-latest
@@ -51,21 +58,16 @@ jobs:
       - name: Validate hook manifest
         run: pre-commit validate-manifest .pre-commit-hooks.yaml
 
-      - name: Test hook locally
+      - name: Test hooks from .pre-commit-hooks.yaml
         run: |
-          cat > .pre-commit-config.yaml << 'EOF'
-          repos:
-            - repo: local
-              hooks:
-                - id: k8s-yaml-fmt
-                  name: k8s-yaml-fmt
-                  entry: python k8s_yaml_fmt.py
-                  language: python
-                  types: [yaml]
-                  additional_dependencies: ['ruamel.yaml>=0.18']
-          EOF
-          pre-commit install
-          pre-commit run --all-files || echo "Hook ran (changes detected in test files)"
+          set +e
+          pre-commit try-repo . k8s-yaml-fmt-check --files test/unformatted.yaml
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then echo "Expected exit code 1 from k8s-yaml-fmt-check on unformatted file, got $rc"; exit 1; fi
+
+          pre-commit try-repo . k8s-yaml-fmt-check --files test/formatted.yaml
+          pre-commit try-repo . k8s-yaml-fmt --files test/formatted.yaml
 
   lint:
     runs-on: ubuntu-latest
