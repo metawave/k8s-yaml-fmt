@@ -24,6 +24,7 @@ Configuration:
 
 import argparse
 import difflib
+import enum
 import re
 import sys
 from dataclasses import dataclass, field
@@ -44,6 +45,12 @@ STDIN_DISPLAY_NAME = "<stdin>"
 EXIT_OK = 0
 EXIT_CHANGES_NEEDED = 1
 EXIT_ERROR = 2
+
+
+class FileResult(enum.Enum):
+    UNCHANGED = "unchanged"
+    CHANGED = "changed"
+    ERROR = "error"
 
 
 @dataclass
@@ -1016,48 +1023,47 @@ def format_file(
     show_diff: bool = False,
     verbose: bool = False,
     config: Optional[Config] = None,
-) -> bool:
+) -> FileResult:
     """
     Format a single file.
 
-    Returns True if file was (or would be) modified.
+    Returns CHANGED if the file was (or would be) modified, ERROR if it could not be
+    read, parsed or written, and UNCHANGED otherwise.
     """
     try:
         original = filepath.read_text(encoding="utf-8")
     except (FileNotFoundError, PermissionError, UnicodeDecodeError, OSError) as e:
         print(f"Error reading {filepath}: {e}", file=sys.stderr)
-        return False
+        return FileResult.ERROR
 
     result = _format_content(original, str(filepath), config)
     if result is None:
-        return False
+        return FileResult.ERROR
     formatted, has_k8s = result
 
     # Skip non-K8s files entirely
     if not has_k8s:
         if verbose:
             print(f"Skipped (not a K8s manifest): {filepath}")
-        return False
+        return FileResult.UNCHANGED
 
-    changed = original != formatted
+    if original == formatted:
+        return FileResult.UNCHANGED
 
-    if show_diff and changed:
+    if show_diff:
         _print_diff(original, formatted, str(filepath))
 
     if check_only:
-        if changed:
-            print(f"Would reformat: {filepath}")
-        return changed
+        print(f"Would reformat: {filepath}")
+        return FileResult.CHANGED
 
-    if changed:
-        try:
-            filepath.write_text(formatted, encoding="utf-8")
-            print(f"Reformatted: {filepath}")
-        except (PermissionError, OSError) as e:
-            print(f"Error writing {filepath}: {e}", file=sys.stderr)
-            return False
-
-    return changed
+    try:
+        filepath.write_text(formatted, encoding="utf-8")
+    except (PermissionError, OSError) as e:
+        print(f"Error writing {filepath}: {e}", file=sys.stderr)
+        return FileResult.ERROR
+    print(f"Reformatted: {filepath}")
+    return FileResult.CHANGED
 
 
 def format_stdin(
@@ -1172,14 +1178,17 @@ def _run_files(args: argparse.Namespace, config: Config) -> int:
             continue
 
         try:
-            changed = format_file(
+            result = format_file(
                 filepath,
                 check_only=args.check or args.diff,
                 show_diff=args.diff,
                 verbose=args.verbose,
                 config=config,
             )
-            any_changed = any_changed or changed
+            if result is FileResult.ERROR:
+                any_error = True
+            elif result is FileResult.CHANGED:
+                any_changed = True
         except Exception as e:
             print(f"Error processing {filepath}: {e}", file=sys.stderr)
             any_error = True
