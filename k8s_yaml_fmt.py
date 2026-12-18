@@ -589,6 +589,11 @@ def format_template(template: CommentedMap, spec_formatter) -> CommentedMap:
     return sort_map(template, ["metadata", "spec"])
 
 
+def format_pvc_template(template: CommentedMap, config: Optional[Config] = None) -> CommentedMap:
+    """Format an embedded PersistentVolumeClaim, e.g. an entry of StatefulSet.spec.volumeClaimTemplates."""
+    return format_template(template, lambda spec: format_spec(spec, "PersistentVolumeClaim", config))
+
+
 def format_spec(spec: CommentedMap, kind: str, config: Optional[Config] = None) -> CommentedMap:
     """Format spec section based on resource kind."""
     if not isinstance(spec, CommentedMap):
@@ -601,6 +606,9 @@ def format_spec(spec: CommentedMap, kind: str, config: Optional[Config] = None) 
     if "selector" in spec and isinstance(spec["selector"], CommentedMap):
         spec["selector"] = format_selector(spec["selector"])
 
+    if kind == "PersistentVolumeClaim" and isinstance(spec.get("resources"), CommentedMap):
+        spec["resources"] = sort_map(spec["resources"], RESOURCES_ORDER)
+
     # Format template.spec for workload resources
     if "template" in spec and isinstance(spec["template"], CommentedMap):
         spec["template"] = format_template(spec["template"], format_pod_spec)
@@ -610,6 +618,12 @@ def format_spec(spec: CommentedMap, kind: str, config: Optional[Config] = None) 
         spec["jobTemplate"] = format_template(
             spec["jobTemplate"],
             lambda s: format_spec(s, "Job", config),
+        )
+
+    if kind == "StatefulSet" and spec.get("volumeClaimTemplates"):
+        spec["volumeClaimTemplates"] = format_list(
+            spec["volumeClaimTemplates"],
+            lambda item: format_pvc_template(item, config),
         )
 
     # Format Ingress specifics
