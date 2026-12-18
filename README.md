@@ -28,7 +28,7 @@ But most YAML formatters either sort alphabetically (wrong!) or preserve origina
 ## Features
 
 - **K8s-only:** Only formats supported Kubernetes resource kinds, skips everything else
-- **SOPS-aware:** Skips SOPS-encrypted files automatically
+- **SOPS-aware:** Skips SOPS-encrypted files (including multi-document files with a SOPS document) byte-for-byte so SOPS MAC signatures stay intact
 - **Idiomatic ordering:** `apiVersion` → `kind` → `metadata` → `spec`, and kind-specific field ordering
 - **Comment-preserving:** Keeps your YAML comments intact
 - **Multi-document:** Handles `---` separated files and keeps the leading `---` and empty documents
@@ -222,15 +222,20 @@ k8s-yaml-fmt --config /path/to/.k8s-yaml-fmt.yaml deployment.yaml
 
 ## Supported Resources
 
-Only resource kinds with field ordering are formatted (others are skipped):
+All declarative stable Kubernetes standard resources are supported (56 built-in kinds, aligned with the official Kubernetes OpenAPI specification):
 
-- **Workloads:** Deployment, StatefulSet, DaemonSet, ReplicaSet, Pod, Job, CronJob
-- **Networking:** Service, Ingress, NetworkPolicy
-- **Storage:** PersistentVolume, PersistentVolumeClaim
-- **Auth:** ServiceAccount, Role, ClusterRole, RoleBinding, ClusterRoleBinding
-- **Other:** HorizontalPodAutoscaler, PodDisruptionBudget
+- **Workloads:** Deployment, StatefulSet, DaemonSet, ReplicaSet, ReplicationController, Pod, PodTemplate, Job, CronJob
+- **Config & Core:** ConfigMap, Secret (unencrypted; SOPS-encrypted Secrets are left untouched), Namespace, LimitRange, ResourceQuota
+- **Networking & Discovery:** Service, Ingress, IngressClass, NetworkPolicy, Endpoints, EndpointSlice, IPAddress, ServiceCIDR
+- **Storage:** PersistentVolume, PersistentVolumeClaim, StorageClass, VolumeAttributesClass, CSIDriver, CSINode, VolumeAttachment
+- **Auth & Admission:** ServiceAccount, Role, ClusterRole, RoleBinding, ClusterRoleBinding, MutatingWebhookConfiguration, ValidatingWebhookConfiguration, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding, MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding, CertificateSigningRequest, ClusterTrustBundle
+- **Scheduling, Scaling & Platform:** HorizontalPodAutoscaler, PodDisruptionBudget, PriorityClass, RuntimeClass, Lease, CustomResourceDefinition, APIService, FlowSchema, PriorityLevelConfiguration, DeviceClass, DeviceTaintRule, ResourceClaim, ResourceClaimTemplate, StorageVersionMigration
 
-Resources without complex fields (ConfigMap, Secret, Namespace, etc.) are skipped since they only benefit from basic YAML formatting.
+To check for new stable Kubernetes kinds in newer releases against `SPEC_ORDERS` and `k8s_ignored_kinds.yaml`:
+
+```bash
+python scripts/check_k8s_kinds.py
+```
 
 ## Key Ordering
 
