@@ -2134,3 +2134,206 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestPodAndPodTemplateFormatting:
+    """Pod, PodTemplate and ephemeralContainers must get full pod spec formatting."""
+
+    POD = """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  volumes:
+    - configMap:
+        name: c
+      name: v
+  initContainers:
+    - image: busybox
+      name: init
+  containers:
+    - image: nginx
+      name: app
+      volumeMounts:
+        - mountPath: /c
+          name: v
+      env:
+        - value: a
+          name: A
+      ports:
+        - containerPort: 80
+          name: http
+"""
+    POD_TEMPLATE = """kind: PodTemplate
+apiVersion: v1
+template:
+  spec:
+    volumes:
+      - configMap:
+          name: c
+        name: v
+    containers:
+      - image: nginx
+        name: app
+        env:
+          - value: a
+            name: A
+  metadata:
+    labels:
+      app: t
+    name: t
+metadata:
+  name: x
+"""
+
+    def test_pod_spec_is_fully_formatted(self):
+        formatted, has_k8s = format_yaml_content(self.POD)
+        assert has_k8s is True
+        assert formatted == """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  initContainers:
+  - name: init
+    image: busybox
+  containers:
+  - name: app
+    image: nginx
+    ports:
+    - name: http
+      containerPort: 80
+    env:
+    - name: A
+      value: a
+    volumeMounts:
+    - name: v
+      mountPath: /c
+  volumes:
+  - name: v
+    configMap:
+      name: c
+"""
+
+    def test_pod_template_is_fully_formatted(self):
+        formatted, has_k8s = format_yaml_content(self.POD_TEMPLATE)
+        assert has_k8s is True
+        assert formatted == """apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: x
+template:
+  metadata:
+    name: t
+    labels:
+      app: t
+  spec:
+    containers:
+    - name: app
+      image: nginx
+      env:
+      - name: A
+        value: a
+    volumes:
+    - name: v
+      configMap:
+        name: c
+"""
+
+    def test_pod_template_without_template_is_left_alone(self):
+        content = "apiVersion: v1\nkind: PodTemplate\nmetadata:\n  name: x\n"
+        formatted, _ = format_yaml_content(content)
+        assert formatted == content
+
+    def test_pod_template_with_non_mapping_template_does_not_crash(self):
+        content = "apiVersion: v1\nkind: PodTemplate\nmetadata:\n  name: x\ntemplate: null\n"
+        formatted, _ = format_yaml_content(content)
+        assert "kind: PodTemplate" in formatted
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  ephemeralContainers:
+    - image: busybox
+      name: debug
+      env:
+        - value: '1'
+          name: E
+  containers:
+    - name: app
+      image: nginx
+""",
+            """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: x
+spec:
+  template:
+    spec:
+      ephemeralContainers:
+        - image: busybox
+          name: debug
+          env:
+            - value: '1'
+              name: E
+      containers:
+        - name: app
+          image: nginx
+""",
+        ],
+    )
+    def test_ephemeral_containers_are_formatted_like_containers(self, content):
+        formatted, _ = format_yaml_content(content)
+        assert "- name: debug\n" in formatted
+        assert "name: debug\n" in formatted and formatted.index("- name: debug") < formatted.index("image: busybox\n")
+        assert "- name: E\n" in formatted and formatted.index("- name: E") < formatted.index("value: '1'")
+        assert formatted.index("  containers:") < formatted.index("  ephemeralContainers:")
+
+    def test_ephemeral_containers_precede_volumes_in_pod_spec_order(self):
+        assert SPEC_ORDERS["Pod"].index("containers") + 1 == SPEC_ORDERS["Pod"].index("ephemeralContainers")
+        assert SPEC_ORDERS["Pod"].index("ephemeralContainers") + 1 == SPEC_ORDERS["Pod"].index("volumes")
+
+    @pytest.mark.parametrize("case", ["POD", "POD_TEMPLATE"])
+    def test_formatting_is_idempotent(self, case):
+        formatted, _ = format_yaml_content(getattr(self, case))
+        twice, _ = format_yaml_content(formatted)
+        assert twice == formatted
+
+    def test_comments_in_pod_are_preserved(self):
+        content = """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  containers:
+    # the app container
+    - image: nginx  # pinned
+      name: app
+"""
+        formatted, _ = format_yaml_content(content)
+        assert "# the app container" in formatted
+        assert "# pinned" in formatted
+        assert formatted.index("- name: app") < formatted.index("image: nginx")
+        assert "# the app container\n  - name: app" in formatted
+
+    def test_comments_in_pod_template_are_preserved(self):
+        content = """apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: x
+template:
+  metadata:
+    name: t  # template name
+  spec:
+    containers:
+      - image: nginx
+        name: app
+"""
+        formatted, _ = format_yaml_content(content)
+        assert "name: t  # template name" in formatted
+        assert "    - name: app\n      image: nginx\n" in formatted
