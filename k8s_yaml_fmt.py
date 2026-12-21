@@ -651,27 +651,11 @@ ROLE_REF_ORDER = [
 ]
 
 
-def copy_yaml_comments(source, dest, key_type: str = "map"):
-    """
-    Copy ruamel.yaml comments from source to dest.
-
-    Args:
-        source: Source CommentedMap or CommentedSeq
-        dest: Destination CommentedMap or CommentedSeq
-        key_type: "map" for dict keys, "seq" for list indices
-    """
-    if hasattr(source, "ca") and source.ca:
-        dest.ca.comment = source.ca.comment
-        if key_type == "map":
-            for key in dest:
-                if key in source.ca.items:
-                    dest.ca.items[key] = source.ca.items[key]
-        else:  # seq
-            for idx in source.ca.items:
-                if idx < len(dest):
-                    dest.ca.items[idx] = source.ca.items[idx]
-        if hasattr(source.ca, "end") and source.ca.end:
-            dest.ca.end = source.ca.end
+def _own_keys(data: CommentedMap) -> list:
+    """Keys physically present in the map, excluding keys that only come from merge keys."""
+    if getattr(data, "merge", None):
+        return [key for key, _ in data.non_merged_items()]
+    return list(data.keys())
 
 
 def sort_map(data: CommentedMap, key_order: list) -> CommentedMap:
@@ -679,20 +663,14 @@ def sort_map(data: CommentedMap, key_order: list) -> CommentedMap:
     if not isinstance(data, CommentedMap):
         return data
 
-    result = CommentedMap()
-
-    # First add keys in specified order
-    for key in key_order:
-        if key in data:
-            result[key] = data[key]
-
-    # Then add remaining keys in original order (not alphabetically, to preserve intent)
-    for key in data.keys():
-        if key not in result:
-            result[key] = data[key]
-
-    copy_yaml_comments(data, result, key_type="map")
-    return result
+    # Reorder in place so that the map keeps its identity, anchor and comments;
+    # aliases pointing to it then still refer to the node that is serialized.
+    own_keys = _own_keys(data)
+    ordered = [key for key in key_order if key in own_keys]
+    ordered += [key for key in own_keys if key not in ordered]
+    for key in ordered:
+        data.move_to_end(key)
+    return data
 
 
 def format_list(items: CommentedSeq, item_formatter) -> CommentedSeq:
@@ -700,15 +678,11 @@ def format_list(items: CommentedSeq, item_formatter) -> CommentedSeq:
     if not isinstance(items, (list, CommentedSeq)):
         return items
 
-    result = CommentedSeq()
-    for item in items:
+    # Format in place so that the sequence keeps its identity and anchor.
+    for index, item in enumerate(items):
         if isinstance(item, CommentedMap):
-            result.append(item_formatter(item))
-        else:
-            result.append(item)
-
-    copy_yaml_comments(items, result, key_type="seq")
-    return result
+            items[index] = item_formatter(item)
+    return items
 
 
 def _format_list_field(obj: CommentedMap, key: str, order: list):
@@ -947,6 +921,22 @@ def _dump_document(yaml: YAML, doc) -> str:
     return text if text.endswith("\n") else text + "\n"
 
 
+def _keep_unreferenced_anchors(node, seen: Optional[set] = None) -> None:
+    """Make ruamel.yaml emit anchors even on collections that no alias references."""
+    if seen is None:
+        seen = set()
+    if id(node) in seen or not isinstance(node, (CommentedMap, CommentedSeq)):
+        return
+    seen.add(id(node))
+    if node.anchor.value:
+        node.anchor.always_dump = True
+    children = node.values() if isinstance(node, CommentedMap) else node
+    for child in children:
+        _keep_unreferenced_anchors(child, seen)
+    for merged in getattr(node, "merge", None) or []:
+        _keep_unreferenced_anchors(merged, seen)
+
+
 def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[str, bool]:
     """
     Format YAML content and return (formatted_string, has_k8s_manifests).
@@ -976,6 +966,9 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
 
     if not has_k8s_manifests:
         return content, False
+
+    for doc in docs:
+        _keep_unreferenced_anchors(doc)
 
     preamble, has_explicit_start = _split_leading_document_start(content)
     segments = [_dump_document(yaml, format_document(doc, config)) for doc in docs]
