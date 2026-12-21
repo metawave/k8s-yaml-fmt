@@ -114,51 +114,72 @@ def find_config_file(start_path: Optional[Path] = None) -> Optional[Path]:
 def _validated_int(data: dict, key: str, default: int, min_val: int = 1) -> int:
     """Get an integer config value with validation, returning default if invalid."""
     value = data.get(key, default)
-    return value if isinstance(value, int) and value >= min_val else default
+    if isinstance(value, int) and not isinstance(value, bool) and value >= min_val:
+        return value
+    return default
+
+
+class ConfigError(Exception):
+    """Raised when a configuration file is missing, unreadable or invalid."""
 
 
 def load_config(config_path: Optional[Path] = None, search_start: Optional[Path] = None) -> Config:
-    """Load configuration from file (or discover it starting at search_start) or return defaults."""
+    """
+    Load configuration from file (or discover it starting at search_start) or return defaults.
+
+    Raises ConfigError if an explicitly given config_path does not exist, or if the
+    configuration file cannot be read, is invalid YAML or is not a mapping.
+    """
+    explicit = config_path is not None
     if config_path is None:
         config_path = find_config_file(search_start)
 
-    if config_path is None or not config_path.exists():
+    if config_path is None:
         return Config()
+    if not config_path.exists():
+        if explicit:
+            raise ConfigError(f"Config file not found: {config_path}")
+        return Config()
+    if not config_path.is_file():
+        raise ConfigError(f"Config path is not a file: {config_path}")
 
     try:
         yaml = YAML()
         with open(config_path) as f:
             data = yaml.load(f)
+    except (YAMLError, YAMLStreamError) as e:
+        raise ConfigError(f"Invalid config file {config_path}: {e}") from e
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"Cannot read config file {config_path}: {e}") from e
 
-        if data is None:
-            return Config()
-
-        # Parse additional_kinds
-        additional_kinds = {}
-        if "additional_kinds" in data and isinstance(data["additional_kinds"], dict):
-            for kind, fields in data["additional_kinds"].items():
-                if isinstance(fields, list):
-                    additional_kinds[kind] = fields
-
-        sequence_indent = _validated_int(data, "sequence_indent", 2)
-        sequence_offset = _validated_int(data, "sequence_offset", 0, min_val=0)
-
-        # sequence_indent must be >= sequence_offset + 2 for valid YAML output
-        min_sequence_indent = sequence_offset + 2
-        if sequence_indent < min_sequence_indent:
-            sequence_indent = min_sequence_indent
-
-        return Config(
-            additional_kinds=additional_kinds,
-            indent=_validated_int(data, "indent", 2),
-            sequence_indent=sequence_indent,
-            sequence_offset=sequence_offset,
-            line_width=_validated_int(data, "line_width", 4096),
-        )
-
-    except Exception as e:
-        print(f"Warning: Failed to load config from {config_path}: {e}", file=sys.stderr)
+    if data is None:
         return Config()
+    if not isinstance(data, dict):
+        raise ConfigError(f"Invalid config file {config_path}: expected a mapping, got {type(data).__name__}")
+
+    # Parse additional_kinds
+    additional_kinds = {}
+    if "additional_kinds" in data and isinstance(data["additional_kinds"], dict):
+        for kind, fields in data["additional_kinds"].items():
+            if isinstance(fields, list):
+                additional_kinds[kind] = fields
+
+    sequence_indent = _validated_int(data, "sequence_indent", 2)
+    sequence_offset = _validated_int(data, "sequence_offset", 0, min_val=0)
+
+    # sequence_indent must be >= sequence_offset + 2 for valid YAML output
+    min_sequence_indent = sequence_offset + 2
+    if sequence_indent < min_sequence_indent:
+        sequence_indent = min_sequence_indent
+
+    return Config(
+        additional_kinds=additional_kinds,
+        indent=_validated_int(data, "indent", 2),
+        sequence_indent=sequence_indent,
+        sequence_offset=sequence_offset,
+        line_width=_validated_int(data, "line_width", 4096),
+    )
+
 
 # Key ordering definitions
 TOP_LEVEL_ORDER = [
@@ -1217,7 +1238,11 @@ def main():
         parser.error(f"--stdin-filename requires '{STDIN_MARKER}' as file")
 
     config_search_start = args.stdin_filename.parent if args.stdin_filename else None
-    config = load_config(args.config, search_start=config_search_start)
+    try:
+        config = load_config(args.config, search_start=config_search_start)
+    except ConfigError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(EXIT_ERROR)
     if args.verbose and config.additional_kinds:
         print(
             f"Loaded {len(config.additional_kinds)} additional kind(s) from config",
