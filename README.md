@@ -28,6 +28,7 @@ But most YAML formatters either sort alphabetically (wrong!) or preserve origina
 ## Features
 
 - **K8s-only:** Only formats supported Kubernetes resource kinds, skips everything else
+- **Helm-aware:** Leaves files that contain Go template expressions (`{{ ... }}`), such as Helm chart templates, unchanged
 - **SOPS-aware:** Skips SOPS-encrypted files (including multi-document files with a SOPS document) byte-for-byte so SOPS MAC signatures stay intact
 - **Idiomatic ordering:** `apiVersion` → `kind` → `metadata` → `spec`, and kind-specific field ordering
 - **Comment-preserving:** Keeps your YAML comments intact
