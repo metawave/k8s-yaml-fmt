@@ -947,6 +947,17 @@ def _dump_document(yaml: YAML, doc) -> str:
     return text if text.endswith("\n") else text + "\n"
 
 
+def _skip_reason(content: str) -> str:
+    if contains_go_template(content):
+        return "Skipped (Helm template)"
+    return "Skipped (not a K8s manifest)"
+
+
+def contains_go_template(content: str) -> bool:
+    """Helm/Go templates are not YAML; parsing them can silently rewrite unquoted expressions as nested mappings."""
+    return "{{" in content
+
+
 def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[str, bool]:
     """
     Format YAML content and return (formatted_string, has_k8s_manifests).
@@ -962,6 +973,9 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     yaml.preserve_quotes = True
     yaml.width = line_width
     yaml.indent(mapping=indent, sequence=sequence_indent, offset=sequence_offset)
+
+    if contains_go_template(content):
+        return content, False
 
     docs = list(yaml.load_all(content))
 
@@ -1044,7 +1058,7 @@ def format_file(
     # Skip non-K8s files entirely
     if not has_k8s:
         if verbose:
-            print(f"Skipped (not a K8s manifest): {filepath}")
+            print(f"{_skip_reason(original)}: {filepath}")
         return FileResult.UNCHANGED
 
     if original == formatted:
@@ -1105,7 +1119,7 @@ def format_stdin(
     sys.stdout.write(formatted)
     if verbose:
         if not has_k8s:
-            print(f"Skipped (not a K8s manifest): {source}", file=sys.stderr)
+            print(f"{_skip_reason(original)}: {source}", file=sys.stderr)
         elif changed:
             print(f"Reformatted: {source}", file=sys.stderr)
 

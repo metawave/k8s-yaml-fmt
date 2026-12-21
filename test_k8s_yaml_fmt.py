@@ -2134,3 +2134,107 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestHelmTemplates:
+    """Files containing Go template expressions must be left untouched."""
+
+    UNQUOTED = """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+"""
+    QUOTED = """kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: "{{ .Release.Name }}"
+"""
+    INVALID_YAML = """kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: {{ .Release.Name }}-app
+"""
+    CONTROL = """kind: Service
+apiVersion: v1
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  ports:
+  - targetPort: 80
+    port: 80
+{{- if .Values.x }}
+{{- end }}
+"""
+
+    @pytest.mark.parametrize("content", [UNQUOTED, QUOTED, INVALID_YAML, CONTROL])
+    def test_content_with_template_expressions_is_returned_unchanged(self, content):
+        formatted, has_k8s = format_yaml_content(content)
+        assert formatted == content
+        assert has_k8s is False
+
+    def test_manifest_without_template_expressions_is_still_formatted(self):
+        formatted, has_k8s = format_yaml_content("kind: ConfigMap\napiVersion: v1\nmetadata:\n  name: { x }\n")
+        assert has_k8s is True
+        assert formatted.startswith("apiVersion: v1\nkind: ConfigMap\n")
+
+    @pytest.fixture
+    def run_cli(self, monkeypatch, capsys):
+        def run(*args: str, stdin: str = ""):
+            monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", *args])
+            monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+            captured = capsys.readouterr()
+            return exit_info.value.code, captured.out, captured.err
+
+        return run
+
+    @pytest.mark.parametrize("content", [UNQUOTED, QUOTED, INVALID_YAML, CONTROL])
+    @pytest.mark.parametrize("mode", [[], ["--check"], ["--diff"]])
+    def test_file_mode_leaves_template_untouched(self, run_cli, tmp_path, content, mode):
+        target = tmp_path / "cm.yaml"
+        target.write_text(content)
+
+        exit_code, out, err = run_cli(*mode, str(target))
+
+        assert exit_code == 0
+        assert target.read_text() == content
+        assert "Reformatted" not in out
+        assert err == ""
+
+    def test_verbose_file_mode_reports_helm_template(self, run_cli, tmp_path):
+        target = tmp_path / "cm.yaml"
+        target.write_text(self.UNQUOTED)
+
+        exit_code, out, _ = run_cli("-v", str(target))
+
+        assert exit_code == 0
+        assert f"Skipped (Helm template): {target}" in out
+
+    @pytest.mark.parametrize("content", [UNQUOTED, QUOTED, INVALID_YAML])
+    def test_stdin_mode_passes_template_through(self, run_cli, content):
+        exit_code, out, err = run_cli("-", stdin=content)
+        assert exit_code == 0
+        assert out == content
+        assert err == ""
+
+    def test_stdin_check_mode_reports_no_changes(self, run_cli):
+        exit_code, out, _ = run_cli("--check", "-", stdin=self.UNQUOTED)
+        assert exit_code == 0
+        assert out == ""
+
+    def test_verbose_stdin_mode_reports_helm_template(self, run_cli):
+        exit_code, out, err = run_cli("-v", "-", stdin=self.UNQUOTED)
+        assert exit_code == 0
+        assert out == self.UNQUOTED
+        assert "Skipped (Helm template): <stdin>" in err
+
+    def test_template_in_one_document_skips_whole_multi_document_file(self, run_cli, tmp_path):
+        content = "kind: Service\napiVersion: v1\nmetadata:\n  name: a\n---\n" + self.UNQUOTED
+        target = tmp_path / "multi.yaml"
+        target.write_text(content)
+
+        exit_code, _, _ = run_cli(str(target))
+
+        assert exit_code == 0
+        assert target.read_text() == content
