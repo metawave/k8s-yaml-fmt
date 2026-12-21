@@ -279,6 +279,7 @@ SPEC_ORDERS = {
         "activeDeadlineSeconds",
         "initContainers",
         "containers",
+        "ephemeralContainers",
         "volumes",
         "imagePullSecrets",
     ],
@@ -744,7 +745,7 @@ def format_pod_spec(spec: CommentedMap) -> CommentedMap:
 
     spec = sort_map(spec, SPEC_ORDERS["Pod"])
 
-    for container_key in ["initContainers", "containers"]:
+    for container_key in ["initContainers", "containers", "ephemeralContainers"]:
         if container_key in spec and spec[container_key]:
             spec[container_key] = format_list(spec[container_key], format_container)
 
@@ -804,6 +805,9 @@ def format_spec(spec: CommentedMap, kind: str, config: Optional[Config] = None) 
     """Format spec section based on resource kind."""
     if not isinstance(spec, CommentedMap):
         return spec
+
+    if kind == "Pod":
+        return format_pod_spec(spec)
 
     spec_order = config.get_spec_order(kind) if config else SPEC_ORDERS.get(kind, [])
     spec = sort_map(spec, spec_order)
@@ -902,6 +906,9 @@ def format_document(doc: CommentedMap, config: Optional[Config] = None) -> Comme
     # Format spec
     if "spec" in doc and isinstance(doc["spec"], CommentedMap):
         doc["spec"] = format_spec(doc["spec"], kind, config)
+
+    if kind == "PodTemplate" and isinstance(doc.get("template"), CommentedMap):
+        doc["template"] = format_template(doc["template"], format_pod_spec)
 
     # Format RBAC resources (Role, ClusterRole, RoleBinding, ClusterRoleBinding)
     if kind in ("Role", "ClusterRole"):
