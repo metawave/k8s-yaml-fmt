@@ -2134,3 +2134,282 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestCommentsFollowReorderedKeys:
+    """Full-line comments above a key must move together with that key."""
+
+    def assert_format(self, content, expected):
+        formatted, has_k8s = format_yaml_content(content)
+        assert has_k8s is True
+        assert formatted == expected
+        twice, _ = format_yaml_content(formatted)
+        assert twice == formatted
+
+    def test_comment_above_key_moved_up(self):
+        self.assert_format(
+            """metadata:
+  name: app
+# Kommentar zu kind
+kind: Deployment
+apiVersion: apps/v1
+""",
+            """apiVersion: apps/v1
+# Kommentar zu kind
+kind: Deployment
+metadata:
+  name: app
+""",
+        )
+
+    def test_comment_above_key_moved_to_first_position(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    a: b
+  # comment for name
+  name: app
+""",
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  # comment for name
+  name: app
+  labels:
+    a: b
+""",
+        )
+
+    def test_comment_above_first_key_moves_with_it(self):
+        self.assert_format(
+            """kind: ConfigMap
+apiVersion: v1
+metadata:
+  # about labels
+  labels:
+    a: b
+  name: x
+""",
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: x
+  # about labels
+  labels:
+    a: b
+""",
+        )
+
+    def test_comment_after_sequence_follows_next_key(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  volumes:
+  - name: v
+  # comment for containers
+  containers:
+  - name: a
+""",
+            """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  # comment for containers
+  containers:
+  - name: a
+  volumes:
+  - name: v
+""",
+        )
+
+    def test_comment_after_container_list_follows_volumes(self):
+        self.assert_format(
+            """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: x
+spec:
+  template:
+    spec:
+      containers:
+      - image: i
+        name: a
+      # comment for volumes
+      volumes:
+      - name: v
+""",
+            """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: x
+spec:
+  template:
+    spec:
+      containers:
+      - name: a
+        image: i
+      # comment for volumes
+      volumes:
+      - name: v
+""",
+        )
+
+    def test_comment_after_flow_mapping_follows_next_key(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels: {a: b}
+  # comment for name
+  name: x
+""",
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  # comment for name
+  name: x
+  labels: {a: b}
+""",
+        )
+
+    def test_inline_comment_stays_with_its_key(self):
+        self.assert_format(
+            """kind: ConfigMap
+apiVersion: v1 # inline
+
+# block before metadata
+metadata:
+  name: x
+""",
+            """apiVersion: v1 # inline
+kind: ConfigMap
+
+# block before metadata
+metadata:
+  name: x
+""",
+        )
+
+    def test_comment_block_with_blank_line_is_kept_together(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: test
+
+  # This comment is between keys
+  name: test
+spec:
+  type: ClusterIP
+""",
+            """apiVersion: v1
+kind: Service
+metadata:
+
+  # This comment is between keys
+  name: test
+  labels:
+    app: test
+spec:
+  type: ClusterIP
+""",
+        )
+
+    def test_trailing_comment_stays_at_end_of_mapping(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    b: 1
+    a: 2
+  # end of metadata
+data:
+  k: v
+""",
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    b: 1
+    a: 2
+  # end of metadata
+data:
+  k: v
+""",
+        )
+
+    def test_trailing_comment_stays_at_end_when_last_key_moves(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  volumes:
+  - name: v
+  containers:
+  - image: i
+    name: a
+  # end of spec
+""",
+            """apiVersion: v1
+kind: Pod
+metadata:
+  name: x
+spec:
+  containers:
+  - image: i
+    name: a
+  volumes:
+  - name: v
+  # end of spec
+""",
+        )
+
+    def test_end_of_document_comment_is_not_duplicated(self):
+        self.assert_format(
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: x
+  labels:
+    b: 1
+    a: 2
+# end of doc
+""",
+            """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: x
+  labels:
+    b: 1
+    a: 2
+# end of doc
+""",
+        )
+
+    def test_multiple_comment_lines_move_together(self):
+        self.assert_format(
+            """kind: ConfigMap
+metadata:
+  name: x
+# first line
+# second line
+apiVersion: v1
+""",
+            """# first line
+# second line
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: x
+""",
+        )

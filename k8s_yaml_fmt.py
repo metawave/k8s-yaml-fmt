@@ -35,6 +35,7 @@ from typing import Optional
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError, YAMLStreamError
+from ruamel.yaml.tokens import CommentToken
 
 # Config file name
 CONFIG_FILE_NAME = ".k8s-yaml-fmt.yaml"
@@ -674,10 +675,216 @@ def copy_yaml_comments(source, dest, key_type: str = "map"):
             dest.ca.end = source.ca.end
 
 
+
+
+
+def _is_block_collection(value) -> bool:
+    if not isinstance(value, (CommentedMap, CommentedSeq)) or len(value) == 0:
+        return False
+    return not value.fa.flow_style()
+
+
+def _split_inline(token) -> tuple:
+    """Split a post comment token into its inline part and the full-line comments after it."""
+    text = token.value
+    if text.startswith("\n"):
+        return None, token
+    newline = text.find("\n")
+    if newline == -1 or newline == len(text) - 1:
+        return token, None
+    inline = CommentToken(text[: newline + 1], token.start_mark, token.end_mark)
+    rest = CommentToken(text[newline:], token.start_mark, token.end_mark)
+    return inline, rest
+
+
+def _key_slot(mapping: CommentedMap, key, index: int):
+    item = mapping.ca.items.get(key)
+    return item[index] if item else None
+
+
+def _set_key_slot(mapping: CommentedMap, key, index: int, value) -> None:
+    item = mapping.ca.items.get(key)
+    if item is None:
+        if value is None:
+            return
+        item = mapping.ca.items[key] = [None, None, None, None]
+    item[index] = value
+
+
+def _map_keys(mapping: CommentedMap) -> list:
+    if getattr(mapping, "merge", None):
+        return [key for key, _ in mapping.non_merged_items()]
+    return list(mapping.keys())
+
+
+def _seq_post(seq: CommentedSeq, index: int):
+    entry = seq.ca.items.get(index)
+    return entry[0] if entry else None
+
+
+def _set_seq_post(seq: CommentedSeq, index: int, value) -> None:
+    entry = seq.ca.items.get(index)
+    if entry is None:
+        if value is None:
+            return
+        entry = seq.ca.items[index] = [None, None, None, None]
+    entry[0] = value
+
+
+def _take_trailing_comments(node) -> list:
+    """Remove and return the full-line comments stored at the very end of a block collection."""
+    if not _is_block_collection(node):
+        return []
+    if isinstance(node, CommentedMap):
+        return _take_trailing_after_key(node, _map_keys(node)[-1])
+    if node.ca.end:
+        taken = [_as_pre_comment(t) for t in node.ca.end]
+        node.ca.end = []
+        return [t for t in taken if t.value]
+    last = len(node) - 1
+    if _is_block_collection(node[last]):
+        return _take_trailing_comments(node[last])
+    post = _seq_post(node, last)
+    if post is not None:
+        inline, rest = _split_inline(post)
+        _set_seq_post(node, last, inline)
+        if rest is None:
+            return []
+        rest = _as_pre_comment(rest)
+        return [rest] if rest.value else []
+    return []
+
+
+def _as_pre_comment(token):
+    """A post comment token starts with the line break that ends the previous line; drop it."""
+    if token.value.startswith("\n"):
+        return CommentToken(token.value[1:], token.start_mark, token.end_mark)
+    return token
+
+
+def _dedent_comment(token):
+    """Drop indentation stored in the text; the emitter indents pre comments by their column."""
+    if token.value.startswith("\n"):
+        return token  # after a line break the emitter does not indent; keep the stored spaces
+    lines = token.value.split("\n")
+    stripped = "\n".join(line.lstrip(" ") if line.lstrip(" ").startswith("#") else line for line in lines)
+    if stripped == token.value:
+        return token
+    return CommentToken(stripped, token.start_mark, token.end_mark)
+
+
+def _as_post_comment(token):
+    """Post comments that follow a line must start with a line break, otherwise they become inline."""
+    if token.value.startswith("\n"):
+        return token
+    return CommentToken("\n" + token.value, token.start_mark, token.end_mark)
+
+
+def _take_trailing_after_key(mapping: CommentedMap, key) -> list:
+    """Remove and return the full-line comments that follow mapping[key] in the output."""
+    post = _key_slot(mapping, key, 2)
+    if post is not None:
+        inline, rest = _split_inline(post)
+        _set_key_slot(mapping, key, 2, inline)
+        if rest is not None:
+            rest = _as_pre_comment(rest)
+            return [rest] if rest.value else []
+    return _take_trailing_comments(mapping[key])
+
+
+def _append_after_node(node, tokens: list) -> bool:
+    """Append full-line comment tokens at the end of a block collection. Returns False if impossible."""
+    if not tokens:
+        return True
+    if not _is_block_collection(node):
+        return False
+    if isinstance(node, CommentedSeq):
+        last = len(node) - 1
+        if node.ca.end:
+            node.ca.end = list(node.ca.end) + tokens
+            return True
+        if _is_block_collection(node[last]) and _append_after_node(node[last], tokens):
+            return True
+        post = _seq_post(node, last)
+        if post is not None and not post.value.startswith("\n") and post.value.endswith("\n"):
+            _set_seq_post(node, last, CommentToken(post.value + "".join(t.value for t in tokens), post.start_mark, post.end_mark))
+        else:
+            node.ca.end = tokens
+        return True
+    return _append_after_key(node, _map_keys(node)[-1], tokens)
+
+
+def _append_after_key(mapping: CommentedMap, key, tokens: list) -> None:
+    """Append full-line comment tokens after the content of mapping[key]."""
+    if not tokens:
+        return True
+    value = mapping[key]
+    if _is_block_collection(value) and _append_after_node(value, tokens):
+        return True
+    post = _key_slot(mapping, key, 2)
+    joined = "".join(_as_post_comment(t).value for t in tokens)
+    if post is not None:
+        separator = "" if post.value.endswith("\n") else "\n"
+        _set_key_slot(mapping, key, 2, CommentToken(post.value + separator + joined, post.start_mark, post.end_mark))
+    else:
+        _set_key_slot(mapping, key, 2, CommentToken(joined, tokens[0].start_mark, tokens[0].end_mark))
+    return True
+
+
+def _take_leading_comments_of_first_key(mapping: CommentedMap) -> list:
+    """Remove and return comments that stand above the first key of the mapping."""
+    taken = []
+    comment = mapping.ca.comment
+    if not comment:
+        return taken
+    if len(comment) > 1 and comment[1]:
+        first_key_column = mapping.lc.col
+        kept = []
+        for token in comment[1]:
+            if token.start_mark is not None and token.start_mark.column > first_key_column and not token.value.startswith("\n"):
+                kept.append(token)  # inline comment after an anchor on the parent line
+            else:
+                taken.append(token)
+        # Mutate in place: the parent mapping may share this list as its value-pre comment.
+        comment[1][:] = kept
+    if comment[0] is not None:
+        inline, rest = _split_inline(comment[0])
+        if rest is not None and rest.value.strip():
+            comment[0] = inline
+            taken.append(rest)
+    return taken
+
+
+def reassociate_comments(mapping: CommentedMap) -> tuple:
+    """
+    Attach full-line comments that stand above a key to that key (in its pre-key slot),
+    so that they move together with the key when the mapping is reordered.
+
+    Returns the comments that follow the last key, which belong at the end of the mapping.
+    """
+    keys = _map_keys(mapping)
+    leading = {keys[0]: _take_leading_comments_of_first_key(mapping)}
+    for previous, key in zip(keys, keys[1:]):
+        leading[key] = _take_trailing_after_key(mapping, previous)
+        pre = _key_slot(mapping, key, 1)
+        if pre:
+            leading[key] = leading[key] + list(pre)
+            _set_key_slot(mapping, key, 1, None)
+    trailing = _take_trailing_after_key(mapping, keys[-1])
+
+    for key, tokens in leading.items():
+        if tokens:
+            existing = _key_slot(mapping, key, 1) or []
+            _set_key_slot(mapping, key, 1, list(existing) + [_dedent_comment(t) for t in tokens])
+    return trailing
+
+
 def sort_map(data: CommentedMap, key_order: list) -> CommentedMap:
     """Sort a CommentedMap according to key_order, preserving comments."""
     if not isinstance(data, CommentedMap):
         return data
+
+    trailing = reassociate_comments(data) if data else []
 
     result = CommentedMap()
 
@@ -692,6 +899,8 @@ def sort_map(data: CommentedMap, key_order: list) -> CommentedMap:
             result[key] = data[key]
 
     copy_yaml_comments(data, result, key_type="map")
+    if trailing:
+        _append_after_key(result, list(result.keys())[-1], trailing)
     return result
 
 
@@ -980,6 +1189,9 @@ def format_yaml_content(content: str, config: Optional[Config] = None) -> tuple[
     preamble, has_explicit_start = _split_leading_document_start(content)
     segments = [_dump_document(yaml, format_document(doc, config)) for doc in docs]
     result = preamble + (DOCUMENT_SEPARATOR if has_explicit_start else "") + DOCUMENT_SEPARATOR.join(segments)
+    if not preamble and not has_explicit_start:
+        # Blank lines before the first line are not preserved by the parser; drop them for idempotence.
+        result = result.lstrip("\n")
 
     return result, True
 
