@@ -2134,3 +2134,106 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestDirectoryArguments:
+    """Directory arguments are processed recursively."""
+
+    UNFORMATTED = "kind: Service\napiVersion: v1\nmetadata:\n  name: test\n"
+    FORMATTED = "apiVersion: v1\nkind: Service\nmetadata:\n  name: test\n"
+
+    @pytest.fixture
+    def run_cli(self, monkeypatch, capsys):
+        def run(*args: str):
+            monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", *args])
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+            captured = capsys.readouterr()
+            return exit_info.value.code, captured.out, captured.err
+
+        return run
+
+    @pytest.fixture
+    def tree(self, tmp_path):
+        (tmp_path / "manifests" / "sub" / "deeper").mkdir(parents=True)
+        (tmp_path / "manifests" / "a.yaml").write_text(self.UNFORMATTED)
+        (tmp_path / "manifests" / "sub" / "b.yml").write_text(self.UNFORMATTED)
+        (tmp_path / "manifests" / "sub" / "deeper" / "c.YAML").write_text(self.UNFORMATTED)
+        (tmp_path / "manifests" / "notes.txt").write_text(self.UNFORMATTED)
+        (tmp_path / "manifests" / ".git").mkdir()
+        (tmp_path / "manifests" / ".git" / "hidden.yaml").write_text(self.UNFORMATTED)
+        return tmp_path / "manifests"
+
+    def test_directory_is_formatted_recursively(self, run_cli, tree):
+        exit_code, out, _ = run_cli(str(tree))
+
+        assert exit_code == 0
+        assert (tree / "a.yaml").read_text() == self.FORMATTED
+        assert (tree / "sub" / "b.yml").read_text() == self.FORMATTED
+        assert (tree / "sub" / "deeper" / "c.YAML").read_text() == self.FORMATTED
+        assert (tree / "notes.txt").read_text() == self.UNFORMATTED
+        assert (tree / ".git" / "hidden.yaml").read_text() == self.UNFORMATTED
+        assert out.index("a.yaml") < out.index("b.yml") < out.index("c.YAML")
+
+    def test_check_directory_reports_changes_needed(self, run_cli, tree):
+        exit_code, out, _ = run_cli("--check", str(tree))
+
+        assert exit_code == 1
+        assert "Would reformat" in out
+        assert (tree / "a.yaml").read_text() == self.UNFORMATTED
+
+    def test_check_formatted_directory_succeeds(self, run_cli, tree):
+        run_cli(str(tree))
+        exit_code, _, _ = run_cli("--check", str(tree))
+        assert exit_code == 0
+
+    def test_diff_directory_does_not_modify_files(self, run_cli, tree):
+        exit_code, out, _ = run_cli("--diff", str(tree))
+        assert exit_code == 1
+        assert "+apiVersion: v1" in out
+        assert (tree / "sub" / "b.yml").read_text() == self.UNFORMATTED
+
+    def test_directory_with_yaml_extension_is_processed(self, run_cli, tmp_path):
+        directory = tmp_path / "manifests.yaml"
+        directory.mkdir()
+        (directory / "a.yaml").write_text(self.UNFORMATTED)
+
+        exit_code, _, err = run_cli(str(directory))
+
+        assert exit_code == 0
+        assert err == ""
+        assert (directory / "a.yaml").read_text() == self.FORMATTED
+
+    def test_empty_directory_succeeds_without_output(self, run_cli, tmp_path):
+        exit_code, out, err = run_cli(str(tmp_path))
+        assert exit_code == 0
+        assert out == ""
+        assert err == ""
+
+    def test_error_in_nested_file_gives_exit_code_2(self, run_cli, tree):
+        (tree / "sub" / "broken.yaml").write_text("apiVersion: v1\nkind: [unclosed\n")
+
+        exit_code, _, err = run_cli("--check", str(tree))
+
+        assert exit_code == 2
+        assert "YAML error in" in err
+
+    def test_missing_path_still_reports_error(self, run_cli, tmp_path):
+        exit_code, _, err = run_cli(str(tmp_path / "missing"))
+        assert exit_code == 2
+        assert "File not found" in err
+
+    def test_directory_and_file_arguments_can_be_combined(self, run_cli, tree, tmp_path):
+        single = tmp_path / "single.yaml"
+        single.write_text(self.UNFORMATTED)
+
+        exit_code, _, _ = run_cli(str(single), str(tree))
+
+        assert exit_code == 0
+        assert single.read_text() == self.FORMATTED
+        assert (tree / "a.yaml").read_text() == self.FORMATTED
+
+    def test_explicit_non_yaml_file_is_still_ignored(self, run_cli, tree):
+        exit_code, out, _ = run_cli(str(tree / "notes.txt"))
+        assert exit_code == 0
+        assert (tree / "notes.txt").read_text() == self.UNFORMATTED
