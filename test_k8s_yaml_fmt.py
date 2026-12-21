@@ -2134,3 +2134,167 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestAnchorsAndAliases:
+    """Anchors on maps and sequences must survive sorting so aliases are not expanded."""
+
+    CASES = {
+        "anchor_on_metadata": """kind: ConfigMap
+apiVersion: v1
+metadata: &m
+  name: x
+  labels:
+    a: b
+  name2: y
+data:
+  ref: *m
+""",
+        "merge_key": """kind: ConfigMap
+apiVersion: v1
+metadata: &m
+  name: x
+  labels:
+    a: b
+data:
+  <<: *m
+  other: 1
+""",
+        "anchor_on_spec": """kind: Pod
+apiVersion: v1
+spec: &s
+  volumes:
+  - name: v
+  containers:
+  - image: nginx
+    name: app
+metadata:
+  name: x
+data:
+  r: *s
+""",
+        "anchor_on_pod_template": """kind: Deployment
+apiVersion: apps/v1
+spec:
+  template: &t
+    spec:
+      containers:
+      - image: nginx
+        name: app
+    metadata:
+      name: x
+  replicas: 1
+metadata:
+  name: x
+""",
+        "anchor_on_list_entry": """kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: x
+spec:
+  template:
+    spec:
+      containers:
+      - &c
+        image: nginx
+        name: app
+      initContainers:
+      - *c
+""",
+        "anchor_on_sequence": """kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: x
+spec:
+  template:
+    spec:
+      initContainers: &c
+      - image: nginx
+        name: app
+      containers: *c
+""",
+        "anchor_with_comments": """kind: ConfigMap
+apiVersion: v1
+metadata: &m
+  name: x
+  # about labels
+  labels:
+    a: b
+data:
+  ref: *m
+""",
+    }
+
+    @pytest.mark.parametrize("case", sorted(CASES))
+    def test_anchors_and_aliases_are_preserved(self, case):
+        content = self.CASES[case]
+        formatted, has_k8s = format_yaml_content(content)
+
+        assert has_k8s is True
+        assert "&id0" not in formatted
+        for token in content.split():
+            if token.startswith("&") or token.startswith("*"):
+                assert token in formatted.split(), f"{token} lost in:\n{formatted}"
+
+    @pytest.mark.parametrize("case", sorted(CASES))
+    def test_formatting_with_anchors_is_idempotent(self, case):
+        formatted, _ = format_yaml_content(self.CASES[case])
+        twice, _ = format_yaml_content(formatted)
+        assert twice == formatted
+
+    def test_alias_is_not_expanded_into_mapping(self):
+        formatted, _ = format_yaml_content(self.CASES["anchor_on_metadata"])
+        assert "metadata: &m\n" in formatted
+        assert "  ref: *m\n" in formatted
+
+    def test_merge_key_keeps_alias(self):
+        formatted, _ = format_yaml_content(self.CASES["merge_key"])
+        assert "  <<: *m\n" in formatted
+        assert "metadata: &m\n" in formatted
+
+    def test_keys_are_still_sorted_inside_anchored_map(self):
+        formatted, _ = format_yaml_content(self.CASES["anchor_on_spec"])
+        assert formatted.index("containers:") < formatted.index("volumes:")
+
+    def test_comments_inside_anchored_map_are_preserved(self):
+        formatted, _ = format_yaml_content(self.CASES["anchor_with_comments"])
+        assert "  # about labels\n  labels:" in formatted
+
+    def test_merge_key_does_not_copy_merged_keys_into_map(self):
+        content = """kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: x
+data:
+  <<: *m
+  b: 2
+  a: 1
+"""
+        loaded = YAML().load(content.replace("*m", "{m: 1}"))
+        assert loaded is not None
+        formatted, _ = format_yaml_content(
+            "kind: ConfigMap\napiVersion: v1\nmetadata: &m\n  name: x\ndata:\n  <<: *m\n  b: 2\n  a: 1\n"
+        )
+        data_section = formatted.split("data:\n", 1)[1]
+        assert data_section == "  <<: *m\n  b: 2\n  a: 1\n"
+
+    def test_scalar_anchors_still_preserved(self):
+        content = """kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: &n x
+data:
+  a: *n
+"""
+        formatted, _ = format_yaml_content(content)
+        assert "name: &n x\n" in formatted
+        assert "  a: *n\n" in formatted
+
+    def test_check_mode_accepts_formatted_file_with_anchor(self, tmp_path, monkeypatch, capsys):
+        target = tmp_path / "cm.yaml"
+        formatted, _ = format_yaml_content(self.CASES["anchor_on_metadata"])
+        target.write_text(formatted)
+        monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", "--check", str(target)])
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+        assert exit_info.value.code == 0
