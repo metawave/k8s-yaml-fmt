@@ -25,6 +25,7 @@ Configuration:
 import argparse
 import difflib
 import enum
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -1164,19 +1165,48 @@ def _run_stdin(args: argparse.Namespace, config: Config) -> int:
     return EXIT_CHANGES_NEEDED if check_only and changed else EXIT_OK
 
 
+YAML_SUFFIXES = (".yaml", ".yml")
+SKIPPED_DIRECTORY_NAMES = {".git"}
+
+
+def _is_yaml_file(path: Path) -> bool:
+    return path.suffix.lower() in YAML_SUFFIXES
+
+
+def _yaml_files_in_directory(directory: Path) -> list[Path]:
+    """Return all YAML files below directory, recursively, in a deterministic order."""
+    found = []
+    for root, dirnames, filenames in os.walk(directory):
+        dirnames[:] = sorted(name for name in dirnames if name not in SKIPPED_DIRECTORY_NAMES)
+        found.extend(Path(root) / name for name in sorted(filenames) if _is_yaml_file(Path(name)))
+    return found
+
+
+def _expand_paths(paths: list[Path]) -> tuple[list[Path], bool]:
+    """
+    Resolve CLI path arguments to the files to process.
+
+    Directories are searched recursively for YAML files. Returns the files and
+    whether any argument was missing.
+    """
+    files = []
+    any_missing = False
+    for path in paths:
+        if not path.exists():
+            print(f"File not found: {path}", file=sys.stderr)
+            any_missing = True
+        elif path.is_dir():
+            files.extend(_yaml_files_in_directory(path))
+        elif _is_yaml_file(path):
+            files.append(path)
+    return files, any_missing
+
+
 def _run_files(args: argparse.Namespace, config: Config) -> int:
+    files, any_error = _expand_paths(args.files)
     any_changed = False
-    any_error = False
 
-    for filepath in args.files:
-        if not filepath.exists():
-            print(f"File not found: {filepath}", file=sys.stderr)
-            any_error = True
-            continue
-
-        if filepath.suffix.lower() not in (".yaml", ".yml"):
-            continue
-
+    for filepath in files:
         try:
             result = format_file(
                 filepath,
