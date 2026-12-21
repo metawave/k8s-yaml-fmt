@@ -12,6 +12,7 @@ from k8s_yaml_fmt import (
     CONFIG_FILE_NAME,
     SPEC_ORDERS,
     Config,
+    ConfigError,
     FileResult,
     find_config_file,
     format_file,
@@ -933,8 +934,15 @@ class TestConfig:
         order = config.get_spec_order("UnknownKind")
         assert order == []
 
-    def test_load_config_no_file(self, tmp_path):
-        config = load_config(tmp_path / "nonexistent.yaml")
+    def test_load_config_explicit_missing_file_raises(self, tmp_path):
+        with pytest.raises(ConfigError, match="not found"):
+            load_config(tmp_path / "nonexistent.yaml")
+
+    def test_load_config_without_discovered_file_returns_defaults(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".git").mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        config = load_config()
         assert config.additional_kinds == {}
 
     def test_load_config_with_additional_kinds(self, tmp_path):
@@ -959,14 +967,29 @@ additional_kinds:
         config = load_config(config_file)
         assert config.additional_kinds == {}
 
-    def test_load_config_invalid_yaml(self, tmp_path, capsys):
+    def test_load_config_invalid_yaml_raises(self, tmp_path):
         config_file = tmp_path / CONFIG_FILE_NAME
         config_file.write_text("invalid: yaml: content: [")
+        with pytest.raises(ConfigError, match="Invalid config file"):
+            load_config(config_file)
+
+    @pytest.mark.parametrize("content", ["- a\n- b\n", "just a scalar\n", "42\n"])
+    def test_load_config_non_mapping_raises(self, tmp_path, content):
+        config_file = tmp_path / CONFIG_FILE_NAME
+        config_file.write_text(content)
+        with pytest.raises(ConfigError, match="expected a mapping"):
+            load_config(config_file)
+
+    def test_load_config_directory_raises(self, tmp_path):
+        with pytest.raises(ConfigError, match="not a file"):
+            load_config(tmp_path)
+
+    def test_boolean_indent_is_ignored(self, tmp_path):
+        config_file = tmp_path / CONFIG_FILE_NAME
+        config_file.write_text("indent: true\nsequence_offset: false\n")
         config = load_config(config_file)
-        # Should return default config and print warning
-        assert config.additional_kinds == {}
-        captured = capsys.readouterr()
-        assert "Warning" in captured.err
+        assert config.indent == 2
+        assert config.sequence_offset == 0
 
     def test_find_config_file_in_current_dir(self, tmp_path, monkeypatch):
         config_file = tmp_path / CONFIG_FILE_NAME
@@ -2134,3 +2157,76 @@ class TestFileModeErrors:
         exit_code, _, _ = run_cli("--check", str(target))
 
         assert exit_code == 0
+
+
+class TestConfigErrorsCli:
+    """Configuration errors must abort the CLI with exit code 2."""
+
+    UNFORMATTED = "kind: Service\napiVersion: v1\nmetadata:\n  name: test\n"
+
+    @pytest.fixture
+    def run_cli(self, monkeypatch, capsys, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".git").mkdir()
+
+        def run(*args: str):
+            monkeypatch.setattr(sys, "argv", ["k8s-yaml-fmt", *args])
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+            captured = capsys.readouterr()
+            return exit_info.value.code, captured.out, captured.err
+
+        return run
+
+    def test_missing_explicit_config_exits_with_error(self, run_cli, tmp_path):
+        target = tmp_path / "service.yaml"
+        target.write_text(self.UNFORMATTED)
+
+        exit_code, _, err = run_cli("--config", str(tmp_path / "missing.yaml"), str(target))
+
+        assert exit_code == 2
+        assert "Config file not found" in err
+        assert target.read_text() == self.UNFORMATTED
+
+    @pytest.mark.parametrize("mode", [[], ["--check"], ["--diff"]])
+    def test_broken_discovered_config_exits_with_error(self, run_cli, tmp_path, mode):
+        (tmp_path / CONFIG_FILE_NAME).write_text("indent: [\n")
+        target = tmp_path / "service.yaml"
+        target.write_text(self.UNFORMATTED)
+
+        exit_code, _, err = run_cli(*mode, str(target))
+
+        assert exit_code == 2
+        assert "Invalid config file" in err
+        assert target.read_text() == self.UNFORMATTED
+
+    def test_non_mapping_config_exits_with_error(self, run_cli, tmp_path):
+        (tmp_path / CONFIG_FILE_NAME).write_text("- indent\n")
+        target = tmp_path / "service.yaml"
+        target.write_text(self.UNFORMATTED)
+
+        exit_code, _, err = run_cli(str(target))
+
+        assert exit_code == 2
+        assert "expected a mapping" in err
+        assert target.read_text() == self.UNFORMATTED
+
+    def test_valid_config_still_works(self, run_cli, tmp_path):
+        (tmp_path / CONFIG_FILE_NAME).write_text("indent: 2\n")
+        target = tmp_path / "service.yaml"
+        target.write_text(self.UNFORMATTED)
+
+        exit_code, _, err = run_cli(str(target))
+
+        assert exit_code == 0
+        assert err == ""
+
+    def test_stdin_mode_with_broken_config_exits_with_error(self, run_cli, tmp_path, monkeypatch):
+        (tmp_path / CONFIG_FILE_NAME).write_text("indent: [\n")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(self.UNFORMATTED))
+
+        exit_code, out, err = run_cli("-")
+
+        assert exit_code == 2
+        assert out == ""
+        assert "Invalid config file" in err
